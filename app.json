@@ -1,0 +1,52 @@
+{
+  "expo": {
+    "name": "PrestaHD Pro",
+    "slug": "prestahd-pro-native",
+    "version": "50.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "splash": {
+      "image": "./assets/splash.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#05070a"
+    },
+    "assetBundlePatterns": [
+      "**/*"
+    ],
+    "ios": {
+      "supportsTablet": true
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundImage": "./assets/adaptive-icon-background.png",
+        "backgroundColor": "#05070a"
+      },
+      "package": "com.prestahd.pro",
+      "icon": "./assets/adaptive_icon_fixed_1777437140685.png",
+      "googleServicesFile": "./google-services.json",
+      "navigationBar": {
+        "backgroundColor": "#05070a",
+        "barStyle": "light-content"
+      }
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "d2acdba7-b8d6-4dd3-8771-0aed422a3daf"
+      }
+    },
+    "plugins": [
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/icon.png",
+          "color": "#00e5ff"
+        }
+      ]
+    ]
+  }
+}
