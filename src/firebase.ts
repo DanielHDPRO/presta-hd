@@ -1,8 +1,11 @@
-import { getApp } from '@react-native-firebase/app';
-import { getAuth } from '@react-native-firebase/auth';
-import { getFirestore } from '@react-native-firebase/firestore';
-import { getStorage } from '@react-native-firebase/storage';
+import firebaseAuth from '@react-native-firebase/auth';
+import firebaseFirestore from '@react-native-firebase/firestore';
+import firebaseStorage from '@react-native-firebase/storage';
 
-export const auth = getAuth();
-export const db = getFirestore();
-export const storage = getStorage();
+const authInstance = firebaseAuth();
+const dbInstance = firebaseFirestore();
+const storageInstance = firebaseStorage();
+
+export const auth = authInstance;
+export const db = dbInstance;
+export const storage = storageInstance;

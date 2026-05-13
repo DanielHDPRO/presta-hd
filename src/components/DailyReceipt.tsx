@@ -6,7 +6,7 @@ import {
   TrendingDown, 
   TrendingUp, 
   Briefcase, 
-  CheckCircle2 
+  CheckCircle 
 } from "lucide-react-native";
 
 interface DailyReceiptProps {
@@ -136,7 +136,7 @@ export const DailyReceipt = ({
       {/* Footer */}
       <View style={styles.footer}>
         <View style={styles.verifiedRow}>
-          <CheckCircle2 size={18} color="#00c288" />
+          <CheckCircle size={18} color="#00c288" />
           <Text style={styles.verifiedText}>CIERRE VERIFICADO POR PRESTAHD PRO</Text>
         </View>
         <Text style={styles.footerNote}>

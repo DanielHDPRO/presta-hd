@@ -7,6 +7,7 @@ import {
   SafeAreaView,
   TouchableOpacity,
   ActivityIndicator,
+  Image,
   Platform,
   StatusBar,
 } from "react-native";
@@ -149,16 +150,19 @@ export const PaymentHistoryScreen = ({ navigation, route }: any) => {
   };
 
     const renderPaymentItem = ({ item }: { item: any }) => {
-    const client = clients.find((c) => c.id === item.clientId);
+    // FORCED STANDARDIZATION: Trim IDs to ensure perfect matching
+    const paymentClientId = String(item.clientId || "").trim();
+    const client = clients.find((c) => String(c.id).trim() === paymentClientId);
     
     // SAFE DATE FORMATTING
     let dateStr = "S/F";
     let timeStr = "--:--";
     try {
-      const d = item.createdAt ? new Date(item.createdAt) : new Date();
+      const d = item.createdAt ? new Date(item.createdAt) : (item.date ? new Date(item.date) : new Date());
       if (!isNaN(d.getTime())) {
-        dateStr = d.toISOString().split('T')[0];
-        timeStr = d.toTimeString().split(' ')[0].substring(0, 5);
+        // Use local formatting to avoid UTC shifts
+        dateStr = d.toLocaleDateString('es-PE', { year: 'numeric', month: '2-digit', day: '2-digit' });
+        timeStr = d.toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit', hour12: true });
       }
     } catch (e) {
       console.log("Error formatting date", e);
@@ -170,7 +174,11 @@ export const PaymentHistoryScreen = ({ navigation, route }: any) => {
         if (loanSnap.exists()) {
           const loanData = loanSnap.data();
           navigation.navigate("Receipt", {
-            loan: { id: item.loanId, ...loanData },
+            loan: { 
+              id: item.loanId, 
+              ...loanData,
+              remainingBalance: loanData.balance 
+            },
             paymentInfo: {
               amount: item.amount,
               date: new Date(item.createdAt).toLocaleDateString(),
@@ -188,8 +196,12 @@ export const PaymentHistoryScreen = ({ navigation, route }: any) => {
     return (
       <View style={styles.paymentCard}>
         <View style={styles.cardHeader}>
-          <View style={styles.iconBox}>
-            <History size={20} color={colors.primary} />
+          <View style={[styles.iconBox, { overflow: 'hidden' }]}>
+            {client?.photoURL ? (
+              <Image source={{ uri: client.photoURL }} style={{ width: '100%', height: '100%' }} />
+            ) : (
+              <History size={20} color={colors.primary} />
+            )}
           </View>
           <View style={styles.infoBox}>
             <Text style={styles.clientName}>
@@ -208,7 +220,7 @@ export const PaymentHistoryScreen = ({ navigation, route }: any) => {
               <TouchableOpacity onPress={handleViewReceipt} style={styles.actionIcon}>
                 <FileText size={18} color={colors.primary} />
               </TouchableOpacity>
-              <TouchableOpacity onPress={() => handleDeletePayment(item)} style={styles.actionIcon}>
+              <TouchableOpacity onPress={() => handleDeletePayment(item)} style={[styles.actionIcon, { borderColor: colors.danger + '40' }]}>
                 <Trash2 size={18} color={colors.danger} />
               </TouchableOpacity>
             </View>
@@ -218,18 +230,18 @@ export const PaymentHistoryScreen = ({ navigation, route }: any) => {
     );
   };
 
-  const selectedClient = clients.find(c => c.id === targetClientId);
+  const selectedClient = clients.find(c => String(c.id).trim() === String(targetClientId || "").trim());
 
   return (
     <SafeAreaView style={styles.container}>
       <View style={styles.header}>
         {targetClientId ? (
-          <TouchableOpacity onPress={() => navigation.setParams({ clientId: undefined })}>
-            <Filter size={24} color={colors.primary} />
+          <TouchableOpacity onPress={() => navigation.setParams({ clientId: undefined })} style={styles.menuBtn}>
+            <Filter size={22} color={colors.primary} />
           </TouchableOpacity>
         ) : (
-          <TouchableOpacity onPress={() => navigation.openDrawer()}>
-            <Menu size={26} color={colors.text} />
+          <TouchableOpacity onPress={() => navigation.openDrawer()} style={styles.menuBtn}>
+            <Menu size={22} color={colors.text} />
           </TouchableOpacity>
         )}
         <Text style={styles.headerTitle}>
@@ -237,8 +249,9 @@ export const PaymentHistoryScreen = ({ navigation, route }: any) => {
         </Text>
         <View style={styles.headerIcons}>
           {targetClientId && (
-            <TouchableOpacity onPress={() => navigation.setParams({ clientId: undefined })}>
-              <Text style={{ color: colors.primary, fontWeight: "900", fontSize: 12 }}>VER TODO</Text>
+            <TouchableOpacity onPress={() => navigation.setParams({ clientId: undefined })} style={styles.filterActiveBtn}>
+              <Filter size={14} color={colors.primary} />
+              <Text style={styles.filterActiveBtnText}>VER TODO</Text>
             </TouchableOpacity>
           )}
         </View>
@@ -256,8 +269,9 @@ export const PaymentHistoryScreen = ({ navigation, route }: any) => {
           contentContainerStyle={styles.listContent}
           ListEmptyComponent={() => (
             <View style={styles.emptyContainer}>
-              <History size={48} color="#30363d" />
-              <Text style={styles.emptyText}>No hay abonos registrados</Text>
+              <History size={52} color={colors.border} />
+              <Text style={styles.emptyText}>Sin abonos registrados</Text>
+              <Text style={styles.emptySubText}>Los pagos recibidos aparecerán aquí automáticamente.</Text>
             </View>
           )}
         />
@@ -273,62 +287,117 @@ const getStyles = (colors: any) => StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
     paddingHorizontal: 20,
-    paddingTop: Platform.OS === "android" ? (StatusBar.currentHeight || 0) + 15 : 20,
+    paddingTop: Platform.OS === "android" ? (StatusBar.currentHeight || 0) + 12 : 20,
     paddingBottom: 20,
-    backgroundColor: colors.background,
+    backgroundColor: colors.header,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.separator,
+  },
+  menuBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    backgroundColor: colors.cardElevated,
+    justifyContent: "center",
+    alignItems: "center",
+    borderWidth: 1,
+    borderColor: colors.border,
   },
   headerTitle: {
-    fontSize: 24,
+    fontSize: 22,
     fontWeight: "900",
     color: colors.text,
     letterSpacing: -1,
   },
-  headerIcons: { flexDirection: "row", gap: 15 },
-  listContent: { padding: 20, paddingBottom: 100 },
+  headerIcons: { flexDirection: "row", gap: 12 },
+  filterActiveBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 12,
+    backgroundColor: colors.primaryDim,
+    borderWidth: 1.5,
+    borderColor: colors.primary,
+  },
+  filterActiveBtnText: { color: colors.primary, fontWeight: "900", fontSize: 12, letterSpacing: 0.5 },
+
+  listContent: { padding: 16, paddingBottom: 100 },
+
   paymentCard: {
     backgroundColor: colors.card,
     padding: 18,
-    borderRadius: 24,
-    marginBottom: 12,
-    borderWidth: 1,
+    borderRadius: 28,
+    marginBottom: 14,
+    borderWidth: 1.5,
     borderColor: colors.border,
+    shadowColor: colors.shadow,
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.08,
+    shadowRadius: 14,
+    elevation: 4,
   },
   cardHeader: { flexDirection: "row", alignItems: "center" },
   iconBox: {
-    width: 44,
-    height: 44,
-    borderRadius: 14,
-    backgroundColor: colors.primary + "15",
+    width: 52,
+    height: 52,
+    borderRadius: 18,
+    backgroundColor: colors.primaryDim,
     justifyContent: "center",
     alignItems: "center",
-    marginRight: 15,
+    marginRight: 16,
+    borderWidth: 1.5,
+    borderColor: colors.borderGlow,
   },
   infoBox: { flex: 1 },
-  clientName: { color: colors.text, fontSize: 16, fontWeight: "800" },
-  dateRow: { flexDirection: "row", alignItems: "center", gap: 5, marginTop: 4 },
-  dateText: { color: colors.subtext, fontSize: 12 },
+  clientName: { color: colors.text, fontSize: 16, fontWeight: "900", letterSpacing: -0.3 },
+  dateRow: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 5 },
+  dateText: { color: colors.subtext, fontSize: 12, fontWeight: "700" },
+
   amountBox: { alignItems: "flex-end" },
   amountText: {
-    color: colors.primary,
-    fontSize: 18,
+    color: colors.success,
+    fontSize: 20,
     fontWeight: "900",
-    marginBottom: 5,
-  },
-  deleteIcon: { marginTop: 5 },
-  center: { flex: 1, justifyContent: "center", alignItems: "center" },
-  emptyContainer: { alignItems: "center", marginTop: 100 },
-  emptyText: {
-    color: colors.subtext,
-    marginTop: 10,
-    fontSize: 16,
-    fontWeight: "500",
+    letterSpacing: -0.5,
+    marginBottom: 8,
   },
   actionRow: {
     flexDirection: "row",
-    gap: 12,
-    marginTop: 5,
+    gap: 10,
   },
   actionIcon: {
-    padding: 4,
+    width: 36,
+    height: 36,
+    borderRadius: 12,
+    backgroundColor: colors.cardElevated,
+    justifyContent: "center",
+    alignItems: "center",
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+
+  center: { flex: 1, justifyContent: "center", alignItems: "center" },
+  emptyContainer: {
+    alignItems: "center",
+    marginTop: 100,
+    paddingHorizontal: 40,
+  },
+  emptyText: {
+    color: colors.text,
+    marginTop: 16,
+    fontSize: 18,
+    fontWeight: "900",
+    textAlign: "center",
+    letterSpacing: -0.5,
+  },
+  emptySubText: {
+    color: colors.subtext,
+    marginTop: 8,
+    fontSize: 14,
+    fontWeight: "600",
+    textAlign: "center",
   },
 });
+

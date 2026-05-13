@@ -1,16 +1,8 @@
 import * as Notifications from "expo-notifications";
-import { Platform } from "react-native";
+import { Platform, Alert } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { db } from "../firebase";
-import {
-  doc,
-  setDoc,
-  collection,
-  query,
-  where,
-  getDocs,
-  updateDoc,
-} from "@react-native-firebase/firestore";
+import { localDb } from "./localDb";
 
 // ── Notification behavior ──────────────────────────────────────────────────────
 Notifications.setNotificationHandler({
@@ -60,22 +52,36 @@ export const requestNotificationPermissions = async (): Promise<boolean> => {
 export const scheduleLocalNotification = async (
   title: string,
   body: string,
-  seconds: number = 1
+  seconds: number = 1,
+  data: any = {}
 ) => {
   try {
     const granted = await requestNotificationPermissions();
-    if (!granted) return;
+    if (!granted) {
+      console.log("Notification permission not granted");
+      return;
+    }
 
-    await Notifications.scheduleNotificationAsync({
+    console.log("Scheduling notification:", title);
+    const identifier = await Notifications.scheduleNotificationAsync({
       content: {
         title,
         body,
         sound: true,
+        priority: Notifications.AndroidNotificationPriority.MAX,
+        channelId: "prestahd_alerts",
+        vibrationPattern: [0, 250, 250, 250],
+        data: { title, body, ...data },
       },
       trigger: { seconds: Math.max(1, seconds) },
     });
-  } catch (error) {
-    // Silent fail — notifications are non-critical
+    console.log("Notification scheduled successfully:", identifier);
+    return identifier;
+  } catch (error: any) {
+    console.error("Failed to schedule notification:", error);
+    if (__DEV__) {
+      Alert.alert("Error de Notificación", error.message);
+    }
   }
 };
 
@@ -98,7 +104,7 @@ export const addNotification = async (
       read: false,
       createdAt: new Date().toISOString(),
     };
-    await setDoc(doc(db, "notifications", notificationId), data);
+    await db.collection("notifications").doc(notificationId).set(data);
     await scheduleLocalNotification(title, message, 1);
   } catch (error) {
     // Silent fail
@@ -108,35 +114,44 @@ export const addNotification = async (
 // ── Mark notification as read ─────────────────────────────────────────────────
 export const markNotificationRead = async (notificationId: string) => {
   try {
-    await updateDoc(doc(db, "notifications", notificationId), { read: true });
+    await db.collection("notifications").doc(notificationId).update({ read: true });
   } catch {
     // Silent fail
   }
 };
 
-// ── Check overdue loans and notify (Anti-Spam) ──────────────────────────────────
-export const checkOverdueAndNotify = async (targetUid: string) => {
-  if (!targetUid) return 0;
+// ── Check overdue loans and notify (Anti-Spam & Background Ready) ─────────────────
+export const checkOverdueAndNotify = async (targetUid?: string) => {
   try {
-    const q = query(
-      collection(db, "loans"),
-      where("ownerId", "==", targetUid),
-      where("status", "==", "active")
-    );
-    const snapshot = await getDocs(q);
+    let uid = targetUid;
+    if (!uid) {
+      uid = await AsyncStorage.getItem("last_logged_in_uid") || "";
+    }
+    if (!uid) return 0;
+    const snapshot = await db.collection("loans")
+      .where("ownerId", "==", uid)
+      .where("status", "==", "active")
+      .get();
     const today = new Date().toISOString().split("T")[0];
     const now = Date.now();
     let overdueCount = 0;
 
-    // Check last notification time to avoid spamming (every 6 hours)
-    const lastCheck = await AsyncStorage.getItem(`lastOverdueNotify_${targetUid}`);
-    if (lastCheck && now - parseInt(lastCheck) < 6 * 3600 * 1000) {
+    // Check last notification time to avoid spamming (every 1 hour)
+    const lastCheck = await AsyncStorage.getItem(`lastOverdueNotify_${uid}`);
+    if (lastCheck && now - parseInt(lastCheck) < 1 * 3600 * 1000) {
       console.log("Skipping overdue notifications, recently notified.");
       return 0;
     }
 
+    const localUpdates = await localDb.getAllAsObject("loan_updates");
+    
     for (const docSnap of snapshot.docs) {
-      const loan = docSnap.data();
+      let loan = docSnap.data();
+      // Merge with local update if exists
+      if (localUpdates[docSnap.id]) {
+        loan = { ...loan, ...localUpdates[docSnap.id] };
+      }
+
       const hasOverdue = loan.schedule?.some(
         (s: any) =>
           s.status === "overdue" ||
@@ -150,14 +165,15 @@ export const checkOverdueAndNotify = async (targetUid: string) => {
           await scheduleLocalNotification(
             `🚨 Atraso: ${loan.clientName}`,
             `Tiene cuotas vencidas por cobrar. ¡Revise su estado!`,
-            overdueCount * 2
+            overdueCount * 2,
+            { screen: "Receipt", params: { loan: loan, type: "disbursement" } }
           );
         }
       }
     }
 
     if (overdueCount > 0) {
-      await AsyncStorage.setItem(`lastOverdueNotify_${targetUid}`, now.toString());
+      await AsyncStorage.setItem(`lastOverdueNotify_${uid}`, now.toString());
     }
     
     return overdueCount;
@@ -172,12 +188,10 @@ export const checkTodayPaymentsAndNotify = async (targetUid: string) => {
   if (!targetUid) return 0;
   try {
     const today = new Date().toISOString().split("T")[0];
-    const q = query(
-      collection(db, "loans"),
-      where("ownerId", "==", targetUid),
-      where("status", "==", "active")
-    );
-    const snapshot = await getDocs(q);
+    const snapshot = await db.collection("loans")
+      .where("ownerId", "==", targetUid)
+      .where("status", "==", "active")
+      .get();
     let todayCount = 0;
     let totalExpected = 0;
 

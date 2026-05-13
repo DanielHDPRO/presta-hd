@@ -35,6 +35,16 @@ export const WelcomeScreen = ({ navigation }: any) => {
         style={[styles.aura, { bottom: -100, right: -50, backgroundColor: "#8b5cf615" }]} 
       />
 
+      {/* Background Grid - Master Aesthetic */}
+      <View style={styles.backgroundGrid} pointerEvents="none">
+        {[...Array(8)].map((_, i) => (
+          <View key={`v-${i}`} style={[styles.gridLineV, { left: `${(i + 1) * 12.5}%` }]} />
+        ))}
+        {[...Array(15)].map((_, i) => (
+          <View key={`h-${i}`} style={[styles.gridLineH, { top: `${(i + 1) * 7}%` }]} />
+        ))}
+      </View>
+
       <View style={styles.content}>
         <Animated.View entering={ZoomIn.duration(1000)} style={styles.logoWrapper}>
           <View style={styles.logoGlass}>
@@ -120,6 +130,9 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: "#05070a",
   },
+  backgroundGrid: { ...StyleSheet.absoluteFillObject, opacity: 0.03 },
+  gridLineV: { position: 'absolute', height: '100%', width: 1, backgroundColor: '#00e5ff' },
+  gridLineH: { position: 'absolute', width: '100%', height: 1, backgroundColor: '#00e5ff' },
   aura: {
     position: "absolute",
     width: 400,

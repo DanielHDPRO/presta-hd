@@ -200,7 +200,14 @@ export const SimulatorScreen = ({ navigation }: any) => {
               <Text style={styles.mainResultLabel}>CUOTA ESTIMADA</Text>
             </View>
             <Text style={styles.mainResultValue}>{formatCurrency(installment)}</Text>
-            <Text style={styles.mainResultSub}>Cobro {frequency.charAt(0).toUpperCase() + frequency.slice(1)} | Termina: {endDate}</Text>
+            <View style={styles.solidPillRow}>
+              <View style={[styles.solidPill, { backgroundColor: 'white', borderColor: 'white' }]}>
+                <Text style={[styles.solidPillText, { color: '#00e5ff' }]}>COBRO {frequency.toUpperCase()}</Text>
+              </View>
+              <View style={[styles.solidPill, { backgroundColor: 'rgba(255,255,255,0.2)', borderColor: 'rgba(255,255,255,0.4)' }]}>
+                <Text style={[styles.solidPillText, { color: 'white' }]}>TERMINA: {endDate}</Text>
+              </View>
+            </View>
           </LinearGradient>
 
           <View style={styles.statsGrid}>
@@ -254,29 +261,31 @@ const getStyles = (colors: any) => StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
     paddingHorizontal: 16,
-    paddingTop: Platform.OS === "android" ? (StatusBar.currentHeight || 0) + 10 : 10,
-    paddingBottom: 15,
-    backgroundColor: colors.card,
+    paddingTop: Platform.OS === "android" ? (StatusBar.currentHeight || 0) + 12 : 12,
+    paddingBottom: 16,
+    backgroundColor: colors.header,
     borderBottomWidth: 1,
-    borderBottomColor: colors.border,
+    borderBottomColor: colors.separator,
   },
   headerBtn: {
     width: 44,
     height: 44,
-    borderRadius: 12,
-    backgroundColor: colors.border,
+    borderRadius: 14,
+    backgroundColor: colors.cardElevated,
     justifyContent: 'center',
     alignItems: 'center',
+    borderWidth: 1,
+    borderColor: colors.border,
   },
   headerCenter: {
     flexDirection: 'row',
     alignItems: 'center',
   },
   headerTitle: {
-    fontSize: 18,
+    fontSize: 20,
     fontWeight: "900",
     color: colors.text,
-    letterSpacing: 0.5,
+    letterSpacing: -0.5,
   },
   scrollContent: { 
     padding: 16,
@@ -284,11 +293,16 @@ const getStyles = (colors: any) => StyleSheet.create({
   },
   mainCard: {
     backgroundColor: colors.card,
-    borderRadius: 24,
-    padding: 20,
-    borderWidth: 1,
+    borderRadius: 32,
+    padding: 24,
+    borderWidth: 1.5,
     borderColor: colors.border,
     marginBottom: 24,
+    shadowColor: colors.shadow,
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.08,
+    shadowRadius: 16,
+    elevation: 4,
   },
   sectionTitle: {
     color: colors.text,
@@ -316,11 +330,11 @@ const getStyles = (colors: any) => StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: colors.background,
-    borderRadius: 16,
-    borderWidth: 1,
+    borderRadius: 18,
+    borderWidth: 1.5,
     borderColor: colors.border,
-    height: 56,
-    paddingHorizontal: 15,
+    height: 58,
+    paddingHorizontal: 16,
   },
   inputIcon: {
     marginRight: 10,
@@ -340,26 +354,27 @@ const getStyles = (colors: any) => StyleSheet.create({
   freqButton: {
     flex: 1,
     minWidth: "45%",
-    height: 52,
+    height: 58,
     backgroundColor: colors.background,
-    borderRadius: 14,
+    borderRadius: 16,
     justifyContent: "center",
     alignItems: 'center',
-    borderWidth: 1,
+    borderWidth: 1.5,
     borderColor: colors.border,
-    paddingVertical: 8,
+    paddingVertical: 10,
   },
   freqButtonActive: { 
-    backgroundColor: '#00e5ff10', 
-    borderColor: '#00e5ff' 
+    backgroundColor: colors.primaryDim, 
+    borderColor: colors.primary 
   },
   freqButtonText: { 
     color: colors.subtext, 
     fontSize: 11, 
-    fontWeight: "900" 
+    fontWeight: "900",
+    letterSpacing: 0.5,
   },
   freqTextActive: { 
-    color: '#00e5ff' 
+    color: colors.primary 
   },
   resultsWrapper: {
     gap: 12,
@@ -390,15 +405,20 @@ const getStyles = (colors: any) => StyleSheet.create({
   },
   mainResultValue: {
     color: 'white',
-    fontSize: 36,
+    fontSize: 42,
     fontWeight: '900',
-    marginBottom: 4,
+    marginBottom: 10,
+    letterSpacing: -1,
   },
-  mainResultSub: {
-    color: 'rgba(255,255,255,0.7)',
-    fontSize: 13,
-    fontWeight: '600',
+  solidPillRow: { flexDirection: "row", gap: 8, marginTop: 4 },
+  solidPill: { 
+    paddingHorizontal: 10, 
+    paddingVertical: 4, 
+    borderRadius: 8, 
+    borderWidth: 1, 
+    alignSelf: 'flex-start' 
   },
+  solidPillText: { fontSize: 10, fontWeight: "900" },
   statsGrid: { 
     flexDirection: "row", 
     gap: 12,
@@ -407,23 +427,28 @@ const getStyles = (colors: any) => StyleSheet.create({
   statCard: {
     flex: 1,
     backgroundColor: colors.card,
-    padding: 16,
-    borderRadius: 24,
-    borderWidth: 1,
+    padding: 20,
+    borderRadius: 28,
+    borderWidth: 1.5,
     borderColor: colors.border,
+    shadowColor: colors.shadow,
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.06,
+    shadowRadius: 12,
+    elevation: 3,
   },
   statLabel: {
     color: colors.subtext,
     fontSize: 10,
     fontWeight: "900",
-    marginBottom: 8,
-    letterSpacing: 0.5,
+    marginBottom: 10,
+    letterSpacing: 1,
   },
   statValue: {
     color: colors.text,
     fontSize: 18,
     fontWeight: "900",
-    marginBottom: 8,
+    marginBottom: 12,
   },
   miniBadge: {
     flexDirection: 'row',
@@ -433,6 +458,7 @@ const getStyles = (colors: any) => StyleSheet.create({
     borderRadius: 8,
     alignSelf: 'flex-start',
     gap: 4,
+    borderWidth: 1,
   },
   miniBadgeText: {
     fontSize: 10,

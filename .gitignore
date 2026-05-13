@@ -12,6 +12,11 @@ android/local.properties
 *.apk
 *.aar
 *.jks
+*.aab
+*.log
+*.txt
+build_output/
+APK/
 
 # iOS
 ios/build/

@@ -1,3 +1,5 @@
+import "react-native-gesture-handler";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
 import React, { useState, useEffect, useRef } from "react";
 import { View, Text, TouchableOpacity, Alert, Modal, StyleSheet, Dimensions, Platform, ActivityIndicator, Animated, Image } from "react-native";
 import { StatusBar } from "expo-status-bar";
@@ -11,7 +13,7 @@ import {
 } from "@react-navigation/drawer";
 import { AuthProvider, useAuth } from "./src/contexts/AuthContext";
 import { TrialExpiredScreen } from "./src/screens/TrialExpiredScreen";
-import { AlertProvider } from "./src/contexts/AlertContext";
+import { AlertProvider, useAlert } from "./src/contexts/AlertContext";
 import {
   LayoutDashboard,
   CreditCard,
@@ -36,15 +38,22 @@ import {
   Star,
   Home,
   Bell,
+  Database,
+  Zap,
 } from "lucide-react-native";
 import { DarkTheme, DefaultTheme } from "@react-navigation/native";
 import { Crown, DollarSign } from "lucide-react-native";
 import { DeviceEventEmitter } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { SafeAreaProvider } from "react-native-safe-area-context";
+import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 import { ThemeProvider, useTheme } from "./src/contexts/ThemeContext";
 import * as Notifications from "expo-notifications";
+import * as TaskManager from "expo-task-manager";
+import * as BackgroundFetch from "expo-background-fetch";
+import { checkOverdueAndNotify, setupNotificationChannels, requestNotificationPermissions } from "./src/services/NotificationService";
+
 import { LinearGradient } from "expo-linear-gradient";
+import { LanguageProvider } from "./src/contexts/LanguageContext";
 import { 
   default as AnimatedReanimated,
   useSharedValue, 
@@ -61,6 +70,42 @@ import {
   ZoomIn,
   ZoomOut
 } from "react-native-reanimated";
+import { normalize } from "./src/utils/responsive";
+
+import { LoginScreen } from "./src/screens/LoginScreen";
+import { WelcomeScreen } from "./src/screens/WelcomeScreen";
+import { NotificationsScreen } from "./src/screens/NotificationsScreen";
+import { DashboardScreen } from "./src/screens/DashboardScreen";
+import { ClientsScreen } from "./src/screens/ClientsScreen";
+import { CashflowScreen } from "./src/screens/CashflowScreen";
+import { SettingsScreen } from "./src/screens/SettingsScreen";
+// LoansScreen removed - functionality moved to AddLoanModal
+import { ReceiptScreen } from "./src/screens/ReceiptScreen";
+import { AdminUsersScreen } from "./src/screens/AdminUsersScreen";
+import { SimulatorScreen } from "./src/screens/SimulatorScreen";
+import { PaymentHistoryScreen } from "./src/screens/PaymentHistoryScreen";
+import { CashCloseScreen } from "./src/screens/CashCloseScreen";
+import { OverdueLoansScreen } from "./src/screens/OverdueLoansScreen";
+import { DatabaseScreen } from "./src/screens/DatabaseScreen";
+import { LoanCalendarScreen } from "./src/screens/LoanCalendarScreen";
+import { CardListScreen } from "./src/screens/CardListScreen";
+import { PinLockScreen } from "./src/screens/PinLockScreen";
+import { MembershipScreen } from "./src/screens/MembershipScreen";
+import { AddLoanModal } from "./src/components/AddLoanModal";
+import { ClientFlyAnimation } from "./src/components/ClientFlyAnimation";
+
+const BACKGROUND_NOTIFICATION_TASK = "BACKGROUND_NOTIFICATION_TASK";
+
+TaskManager.defineTask(BACKGROUND_NOTIFICATION_TASK, async () => {
+  try {
+    const overdueCount = await checkOverdueAndNotify();
+    return overdueCount > 0 
+      ? BackgroundFetch.BackgroundFetchResult.NewData 
+      : BackgroundFetch.BackgroundFetchResult.NoData;
+  } catch (error) {
+    return BackgroundFetch.BackgroundFetchResult.Failed;
+  }
+});
 
 const PremiumTheme = {
   ...DarkTheme,
@@ -75,30 +120,10 @@ const PremiumTheme = {
   },
 };
 
-// Importación de Pantallas
-import { LoginScreen } from "./src/screens/LoginScreen";
-import { DashboardScreen } from "./src/screens/DashboardScreen";
-import { PaymentsScreen } from "./src/screens/PaymentsScreen";
-import { ClientsScreen } from "./src/screens/ClientsScreen";
-import { CashflowScreen } from "./src/screens/CashflowScreen";
-import { SettingsScreen } from "./src/screens/SettingsScreen";
-import { LoansScreen } from "./src/screens/LoansScreen";
-import { ReceiptScreen } from "./src/screens/ReceiptScreen";
-import { AdminUsersScreen } from "./src/screens/AdminUsersScreen";
-import { SimulatorScreen } from "./src/screens/SimulatorScreen";
-import { PaymentHistoryScreen } from "./src/screens/PaymentHistoryScreen";
-import { CashCloseScreen } from "./src/screens/CashCloseScreen";
-import { OverdueLoansScreen } from "./src/screens/OverdueLoansScreen";
-import { LoanCalendarScreen } from "./src/screens/LoanCalendarScreen";
-import { CardListScreen } from "./src/screens/CardListScreen";
-import { NotificationsScreen } from "./src/screens/NotificationsScreen";
-import { WelcomeScreen } from "./src/screens/WelcomeScreen";
-import { PinLockScreen } from "./src/screens/PinLockScreen";
-import { MembershipScreen } from "./src/screens/MembershipScreen";
-
 const Stack = createNativeStackNavigator();
 const Tab = createBottomTabNavigator();
 const Drawer = createDrawerNavigator();
+export const navigationRef = React.createRef<any>();
 
 const styles = StyleSheet.create({
   splashContainer: {
@@ -128,8 +153,9 @@ const styles = StyleSheet.create({
 
 // Contenido personalizado del Menú Lateral
 function CustomDrawerContent(props: any) {
-  const { profile, logout } = useAuth();
+  const { logout, profile } = useAuth();
   const { colors } = useTheme();
+  const { showAlert } = useAlert();
 
   return (
     <DrawerContentScrollView {...props} style={{ backgroundColor: colors.drawer }} contentContainerStyle={{ paddingTop: 0 }}>
@@ -221,7 +247,12 @@ function CustomDrawerContent(props: any) {
           }}
           onPress={() => {
             props.navigation.closeDrawer();
-            logout();
+            showAlert({
+              title: "Cerrar Sesión",
+              message: "¿Estás seguro de que deseas salir de PrestaHD? Deberás ingresar tus credenciales nuevamente la próxima vez.",
+              type: "warning",
+              onConfirm: () => logout()
+            });
           }}
         >
           <LogOut color={colors.danger} size={20} style={{ marginRight: 14 }} />
@@ -241,89 +272,40 @@ function CustomDrawerContent(props: any) {
 const CustomTabBarButton = () => {
   const { theme, colors } = useTheme();
   const navigation = useNavigation<any>();
-  const [isVisible, setIsVisible] = useState(false);
-  const actionStyles = React.useMemo(() => getActionStyles(colors), [colors]);
 
   return (
-    <>
-      <View style={{ position: "relative", alignItems: "center", flex: 1 }} pointerEvents="box-none">
-        {/* The Hole / Cutout effect */}
-        <View style={{
-          position: "absolute",
-          top: -30,
-          width: 72,
-          height: 72,
-          borderRadius: 36,
-          backgroundColor: colors.background,
-        }} />
-        {/* The actual FAB */}
-        <TouchableOpacity
-          style={{
-            top: -24,
-            justifyContent: "center",
-            alignItems: "center",
-            width: 60,
-            height: 60,
-            borderRadius: 30,
-            backgroundColor: "#8b5cf6",
-            elevation: 8,
-            shadowColor: "#8b5cf6",
-            shadowOffset: { width: 0, height: 6 },
-            shadowOpacity: 0.5,
-            shadowRadius: 10,
-          }}
-          onPress={() => setIsVisible(true)}
-          activeOpacity={0.8}
-        >
-          <Plus size={32} color="white" />
-        </TouchableOpacity>
-      </View>
-
-      <Modal
-        visible={isVisible}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setIsVisible(false)}
+    <View style={{ position: "relative", alignItems: "center", flex: 1 }} pointerEvents="box-none">
+      {/* The Hole / Cutout effect */}
+      <View style={{
+        position: "absolute",
+        top: -30,
+        width: 72,
+        height: 72,
+        borderRadius: 36,
+        backgroundColor: colors.background,
+      }} />
+      {/* The actual FAB */}
+      <TouchableOpacity
+        style={{
+          top: -24,
+          justifyContent: "center",
+          alignItems: "center",
+          width: 60,
+          height: 60,
+          borderRadius: 30,
+          backgroundColor: "#8b5cf6",
+          elevation: 8,
+          shadowColor: "#8b5cf6",
+          shadowOffset: { width: 0, height: 6 },
+          shadowOpacity: 0.5,
+          shadowRadius: 10,
+        }}
+        onPress={() => DeviceEventEmitter.emit("openAddLoan")}
+        activeOpacity={0.8}
       >
-        <TouchableOpacity 
-          style={actionStyles.overlay} 
-          activeOpacity={1} 
-          onPress={() => setIsVisible(false)} 
-        />
-        <View style={actionStyles.sheet}>
-          <View style={actionStyles.handle} />
-          <View style={actionStyles.header}>
-            <Text style={actionStyles.title}>Accesos Rápidos</Text>
-            <TouchableOpacity onPress={() => setIsVisible(false)} style={actionStyles.closeBtn}>
-              <X size={20} color={colors.subtext} />
-            </TouchableOpacity>
-          </View>
-
-          <TouchableOpacity 
-            style={actionStyles.option}
-            onPress={() => {
-              setIsVisible(false);
-              navigation.navigate("Loans", { openAdd: true });
-            }}
-          >
-            <View style={[actionStyles.iconBox, { backgroundColor: "#00e5ff15" }]}>
-              <PlusCircle size={24} color="#00e5ff" />
-            </View>
-            <View style={actionStyles.optionInfo}>
-              <Text style={actionStyles.optionLabel}>Alta Avanzada (Maestra)</Text>
-              <Text style={actionStyles.optionSub}>Nuevo Cliente + Préstamo + Migración</Text>
-            </View>
-          </TouchableOpacity>
-
-          <TouchableOpacity 
-            style={actionStyles.cancelBtn}
-            onPress={() => setIsVisible(false)}
-          >
-            <Text style={actionStyles.cancelText}>Cerrar</Text>
-          </TouchableOpacity>
-        </View>
-      </Modal>
-    </>
+        <Plus size={32} color="white" />
+      </TouchableOpacity>
+    </View>
   );
 };
 
@@ -418,25 +400,25 @@ const getActionStyles = (colors: any) => StyleSheet.create({
 // Diccionario de todas las pantallas disponibles para las pestañas
 const AVAILABLE_TABS: Record<string, any> = {
   Dashboard: { component: DashboardScreen, icon: LayoutDashboard, label: "Inicio", color: "#00e5ff" },
-  Payments: { component: PaymentsScreen, icon: CreditCard, label: "Recojo", color: "#00e5ff" },
   Clients: { component: ClientsScreen, icon: Users, label: "Clientes", color: "#00e5ff" },
   Cashflow: { component: CashflowScreen, icon: BarChart3, label: "Caja", color: "#00e5ff" },
-  Simulator: { component: SimulatorScreen, icon: Calculator, label: "Simulador", color: "#00e5ff" },
-  Overdue: { component: OverdueLoansScreen, icon: AlertCircle, label: "Retrasos", color: "#ef4444" },
+  Overdue: { component: OverdueLoansScreen, icon: AlertCircle, label: "Pagos Hoy", color: "#00e5ff" },
   Cards: { component: CardListScreen, icon: ClipboardList, label: "Tarjetas", color: "#8b5cf6" },
   History: { component: PaymentHistoryScreen, icon: History, label: "Historial", color: "#00e5ff" },
   Settings: { component: SettingsScreen, icon: Settings, label: "Más", color: "#6b7280" },
+  Database: { component: DatabaseScreen, icon: Database, label: "Base de Datos", color: "#00c288" },
 };
 
 const ICON_MAP: any = {
   LayoutDashboard, CreditCard, Users, BarChart3, Calculator, 
   AlertCircle, ClipboardList, History, Wallet, PlusCircle,
-  Search, Bell, Settings, UserCog, Star, Home
+  Search, Bell, Settings, UserCog, Star, Home, Database
 };
 
 // Navegación Inferior (Pestañas principales)
 function MainTabs() {
   const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
   const [tabConfig, setTabConfig] = useState<any[]>([
     { screenId: "Dashboard", icon: "LayoutDashboard" },
     { screenId: "Clients", icon: "Users" },
@@ -469,16 +451,17 @@ function MainTabs() {
           backgroundColor: colors.tabBar,
           borderTopWidth: 1,
           borderTopColor: colors.separator,
-          paddingBottom: Platform.OS === "ios" ? 25 : 10,
-          height: Platform.OS === "ios" ? 90 : 70,
+          paddingBottom: Platform.OS === "ios" ? insets.bottom + 10 : 15,
+          height: Platform.OS === "ios" ? 85 + insets.bottom : 80,
           elevation: 0,
           shadowOpacity: 0,
         },
         tabBarActiveTintColor: colors.primary,
         tabBarInactiveTintColor: colors.iconInactive,
         tabBarLabelStyle: {
-          fontSize: 11,
-          fontWeight: "700",
+          fontSize: normalize(9),
+          fontWeight: "800",
+          marginBottom: 5,
         },
       }}
       sceneContainerStyle={{ backgroundColor: colors.background }}
@@ -501,7 +484,7 @@ function MainTabs() {
 
       <Tab.Screen
         name="AddAction"
-        component={LoansScreen}
+        component={DashboardScreen}
         options={{
           tabBarLabel: "",
           tabBarIcon: () => null,
@@ -570,7 +553,7 @@ function DrawerNavigation() {
         }}
       />
       <Drawer.Screen
-        name="Pagos Retrasados"
+        name="Pagos de Hoy"
         component={OverdueLoansScreen}
         options={{
           drawerIcon: ({ color }) => <AlertCircle color={color} size={22} />,
@@ -620,70 +603,30 @@ function DrawerNavigation() {
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get("window");
 
-function CoinParticle({ index }: { index: number }) {
-  const translateY = useSharedValue(-50);
-  const translateX = useSharedValue(0);
-  const opacity = useSharedValue(0);
-  const scale = useSharedValue(0);
-  const rotate = useSharedValue(0);
-
-  useEffect(() => {
-    const delay = Math.random() * 2000;
-    const duration = 2000 + Math.random() * 2000;
-    const startX = (Math.random() - 0.5) * 100;
-    const endX = startX + (Math.random() - 0.5) * 200;
-
-    opacity.value = withDelay(delay, withTiming(1, { duration: 500 }));
-    scale.value = withDelay(delay, withSpring(1));
-    translateY.value = withDelay(delay, withTiming(SCREEN_HEIGHT + 100, { duration }));
-    translateX.value = withDelay(delay, withTiming(endX, { duration }));
-    rotate.value = withDelay(delay, withTiming(360 * 2, { duration }));
-  }, []);
-
-  const animatedStyle = useAnimatedStyle(() => ({
-    position: 'absolute',
-    opacity: opacity.value,
-    transform: [
-      { translateY: translateY.value },
-      { translateX: translateX.value },
-      { scale: scale.value },
-      { rotate: `${rotate.value}deg` }
-    ],
-  }));
-
-  return (
-    <AnimatedReanimated.View style={[{ position: 'absolute' }, animatedStyle]}>
-      <LinearGradient
-        colors={["#FFD700", "#B8860B"]}
-        style={{
-          width: 14,
-          height: 14,
-          borderRadius: 7,
-          shadowColor: "#FFD700",
-          shadowOffset: { width: 0, height: 0 },
-          shadowOpacity: 0.8,
-          shadowRadius: 10,
-        }}
-      />
-    </AnimatedReanimated.View>
-  );
-}
-
 function AnimatedSplashScreen({ onFinish }: { onFinish: () => void }) {
   const logoScale = useSharedValue(0.2);
   const logoOpacity = useSharedValue(0);
   const bgOpacity = useSharedValue(1);
   const auraScale = useSharedValue(0);
+  const auraOpacity = useSharedValue(0);
   const [isReady, setIsReady] = useState(false);
+  const footerY = useSharedValue(50);
+  const footerOpacity = useSharedValue(0);
 
   useEffect(() => {
     setIsReady(true);
     
-    // Sequence: Aura reveals first, then Logo
-    auraScale.value = withSpring(1, { damping: 15 });
-    
-    logoOpacity.value = withDelay(400, withTiming(1, { duration: 1200 }));
-    logoScale.value = withDelay(400, withSpring(1, { damping: 10, stiffness: 80 }));
+    // Phase 1: Aura & Grid Reveal
+    auraOpacity.value = withTiming(0.6, { duration: 1000 });
+    auraScale.value = withSpring(1.2, { damping: 10 });
+
+    // Phase 2: Logo Entry (Spring Physics)
+    logoOpacity.value = withDelay(400, withTiming(1, { duration: 800 }));
+    logoScale.value = withDelay(400, withSpring(1, { damping: 8, stiffness: 60 }));
+
+    // Phase 3: Footer Slide In
+    footerOpacity.value = withDelay(1000, withTiming(1, { duration: 1000 }));
+    footerY.value = withDelay(1000, withSpring(0, { damping: 12 }));
 
     // Final exit transition
     const timer = setTimeout(() => {
@@ -691,7 +634,7 @@ function AnimatedSplashScreen({ onFinish }: { onFinish: () => void }) {
       logoOpacity.value = withTiming(0, { duration: 800 }, (finished) => {
         if (finished) runOnJS(onFinish)();
       });
-    }, 4000);
+    }, 3500);
 
     return () => clearTimeout(timer);
   }, []);
@@ -703,72 +646,70 @@ function AnimatedSplashScreen({ onFinish }: { onFinish: () => void }) {
 
   const logoStyle = useAnimatedStyle(() => ({
     opacity: logoOpacity.value,
-    transform: [{ scale: logoScale.value }],
+    transform: [
+      { scale: logoScale.value },
+      { perspective: 1000 },
+      { rotateX: withRepeat(withTiming('10deg', { duration: 2000 }), -1, true) }
+    ],
   }));
 
   const auraStyle = useAnimatedStyle(() => ({
-    opacity: withRepeat(withTiming(0.1, { duration: 2000 }), -1, true),
-    transform: [{ scale: auraScale.value * 1.5 }],
+    opacity: auraOpacity.value * withRepeat(withTiming(0.4, { duration: 2000 }), -1, true),
+    transform: [{ scale: auraScale.value * (1 + withRepeat(withTiming(0.1, { duration: 3000 }), -1, true)) }],
+  }));
+
+  const footerStyle = useAnimatedStyle(() => ({
+    opacity: footerOpacity.value,
+    transform: [{ translateY: footerY.value }],
   }));
 
   return (
     <AnimatedReanimated.View style={[styles.splashContainer, containerStyle]}>
-      {/* Hyper-Modern Radial Gradient Effect */}
+      {/* Background Ambience: Deep Space Fog */}
+      <View style={{ position: 'absolute', width: '100%', height: '100%', backgroundColor: '#05070a' }} />
+      
+      {/* Cinematic Aura Glow */}
       <AnimatedReanimated.View 
         style={[
           {
             position: 'absolute',
-            width: SCREEN_WIDTH * 1.5,
-            height: SCREEN_WIDTH * 1.5,
-            borderRadius: SCREEN_WIDTH * 0.75,
+            width: SCREEN_WIDTH * 1.2,
+            height: SCREEN_WIDTH * 1.2,
+            borderRadius: SCREEN_WIDTH * 0.6,
             backgroundColor: '#00e5ff',
+            opacity: 0.15,
           },
           auraStyle
         ]} 
       />
       
-      {/* Ambient Grid / Mesh Pattern could go here if assets existed, 
-          using subtle colored lines instead */}
-      <View style={{ position: 'absolute', width: '100%', height: '100%', opacity: 0.1 }}>
-        <View style={{ position: 'absolute', top: '30%', width: '100%', height: 1, backgroundColor: '#00e5ff' }} />
-        <View style={{ position: 'absolute', top: '60%', width: '100%', height: 1, backgroundColor: '#00e5ff' }} />
-        <View style={{ position: 'absolute', left: '30%', height: '100%', width: 1, backgroundColor: '#00e5ff' }} />
-        <View style={{ position: 'absolute', left: '60%', height: '100%', width: 1, backgroundColor: '#00e5ff' }} />
+      {/* High-Tech Grid Background (Subtle) */}
+      <View style={{ position: 'absolute', width: '100%', height: '100%', opacity: 0.08 }}>
+        {[...Array(15)].map((_, i) => (
+          <View key={`v-${i}`} style={{ position: 'absolute', left: `${(i + 1) * 6.6}%`, height: '100%', width: 0.5, backgroundColor: '#00e5ff' }} />
+        ))}
+        {[...Array(30)].map((_, i) => (
+          <View key={`h-${i}`} style={{ position: 'absolute', top: `${(i + 1) * 3.3}%`, width: '100%', height: 0.5, backgroundColor: '#00e5ff' }} />
+        ))}
       </View>
-
-      {/* Falling Coins Particles - Golden Orbs */}
-      {isReady && [...Array(30)].map((_, i) => (
-        <CoinParticle key={i} index={i} />
-      ))}
 
       <AnimatedReanimated.View style={logoStyle}>
         <View style={{
-          padding: 25,
-          borderRadius: 40,
-          backgroundColor: 'rgba(11, 14, 20, 0.8)',
-          borderWidth: 1.5,
-          borderColor: 'rgba(0, 229, 255, 0.2)',
-          shadowColor: "#00e5ff",
-          shadowOffset: { width: 0, height: 20 },
-          shadowOpacity: 0.4,
-          shadowRadius: 30,
-          elevation: 20,
+          alignItems: 'center',
+          justifyContent: 'center',
         }}>
           <Image 
             source={require("./assets/logo.png")} 
-            style={{ width: 150, height: 150 }}
+            style={{ width: 180, height: 180 }}
             resizeMode="contain"
           />
         </View>
       </AnimatedReanimated.View>
 
-      <AnimatedReanimated.View 
-        entering={FadeInDown.delay(1500)}
-        style={styles.splashFooter}
-      >
-        <Text style={styles.splashFrom}>powered by</Text>
-        <Text style={styles.splashBrand}>PRESTAHD <Text style={{ color: '#00e5ff' }}>ULTIMATE</Text></Text>
-        <View style={{ width: 100, height: 2, backgroundColor: '#00e5ff', marginTop: 10, borderRadius: 1, opacity: 0.3 }} />
+      <AnimatedReanimated.View style={[styles.splashFooter, footerStyle]}>
+        <Text style={[styles.splashFrom, { letterSpacing: 3, opacity: 0.7 }]}>POWERED BY</Text>
+        <Text style={[styles.splashBrand, { fontSize: 18 }]}>PRESTAHD <Text style={{ color: '#00e5ff' }}>ULTIMATE</Text></Text>
+        <View style={{ width: 120, height: 2, backgroundColor: '#00e5ff', marginTop: 12, borderRadius: 1, opacity: 0.4 }} />
       </AnimatedReanimated.View>
     </AnimatedReanimated.View>
   );
@@ -803,7 +744,12 @@ function AppNavigation() {
 
       // Listen for when user taps on notification
       responseListener.current = Notifications.addNotificationResponseReceivedListener(response => {
-        console.log("Notification Response:", response);
+        const data = response.notification.request.content.data;
+        if (data?.screen) {
+          setTimeout(() => {
+            navigationRef.current?.navigate(data.screen, data.params);
+          }, 500);
+        }
       });
 
       return () => {
@@ -825,9 +771,24 @@ function AppNavigation() {
     );
   }
 
-  // Check Trial Expiration
-  const isTrialExpired = profile?.createdAt && !profile?.isPro && 
-    (Date.now() - new Date(profile.createdAt).getTime()) / (1000 * 3600 * 24) >= 7;
+  // Check Trial/Subscription Expiration
+  let isExpired = false;
+  if (profile && profile.role !== "admin") {
+    const expiryDateStr = profile.subscriptionExpiresAt || profile.subscriptionExpiry;
+    if (expiryDateStr) {
+      const diffTime = new Date(expiryDateStr).getTime() - new Date().getTime();
+      const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+      if (diffDays <= 0) {
+        isExpired = true;
+      }
+    } else if (profile.createdAt && !profile.isPro) {
+      // Fallback: 7 days after createdAt ONLY if they are not Pro
+      const diffDays = (Date.now() - new Date(profile.createdAt).getTime()) / (1000 * 3600 * 24);
+      if (diffDays >= 7) {
+        isExpired = true;
+      }
+    }
+  }
 
   const isBlocked = profile?.isBlocked;
 
@@ -850,35 +811,126 @@ function AppNavigation() {
           <Stack.Screen name="Welcome" component={WelcomeScreen} />
           <Stack.Screen name="Login" component={LoginScreen} />
         </>
-      ) : (isTrialExpired || isBlocked) ? (
+      ) : (isExpired || isBlocked) ? (
         <Stack.Screen name="TrialExpired" component={TrialExpiredScreen} />
       ) : (
         <>
-          {/* Menú Lateral y Tabs como base */}
           <Stack.Screen name="Main" component={DrawerNavigation} />
-
-          {/* Pantallas secundarias en Stack */}
-          <Stack.Screen name="Loans" component={LoansScreen} />
-          <Stack.Screen name="Payments" component={PaymentsScreen} />
           <Stack.Screen name="LoanCalendar" component={LoanCalendarScreen} />
           <Stack.Screen name="Receipt" component={ReceiptScreen} />
           <Stack.Screen name="Notifications" component={NotificationsScreen} />
           <Stack.Screen name="Membership" component={MembershipScreen} />
+          <Stack.Screen name="Database" component={DatabaseScreen} />
         </>
       )}
     </Stack.Navigator>
   );
 }
 
+function GlobalUI() {
+  const navigation = useNavigation<any>();
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [initialClient, setInitialClient] = useState<any>(null);
+  const { colors } = useTheme();
+
+  useEffect(() => {
+    const sub = DeviceEventEmitter.addListener("openAddLoan", (data?: any) => {
+      setInitialClient(data?.client || null);
+      setIsModalOpen(true);
+    });
+    return () => sub.remove();
+  }, []);
+
+  return (
+    <>
+      <AddLoanModal 
+        visible={isModalOpen} 
+        onClose={() => {
+          setIsModalOpen(false);
+          setInitialClient(null);
+        }} 
+        initialClient={initialClient}
+        onSuccess={(newLoan) => {
+          setIsModalOpen(false);
+          setInitialClient(null);
+          // Navigate directly to Receipt with full data
+          navigation.navigate("Receipt", { loan: newLoan, type: "disbursement" });
+        }} 
+      />
+    </>
+  );
+}
+
 
 import * as SystemUI from "expo-system-ui";
+
+function GlobalTrialBanner() {
+  const { profile } = useAuth();
+  const navigation = useNavigation<any>();
+  const insets = useSafeAreaInsets();
+
+  const expiryDateStr = profile?.subscriptionExpiresAt || profile?.subscriptionExpiry;
+  if (!expiryDateStr) return null;
+  
+  const now = new Date();
+  const expiry = new Date(expiryDateStr);
+  const diffTime = expiry.getTime() - now.getTime();
+  const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+  
+  const isExpired = diffDays <= 0;
+  const isPro = profile?.isPro;
+  const isAdmin = profile?.role === "admin";
+
+  if (isPro || isAdmin || isExpired) return null;
+
+  return (
+    <TouchableOpacity
+      activeOpacity={0.9}
+      onPress={() => navigation.navigate("Membership")}
+    >
+      <LinearGradient
+        colors={['#ff6b00', '#ff006a']}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 0 }}
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'center',
+          paddingTop: Platform.OS === 'ios' ? insets.top : insets.top + 5,
+          paddingBottom: 10,
+          paddingHorizontal: 16,
+        }}
+      >
+        <PremiumLabel 
+          text={`PRUEBA PREMIUM: ${diffDays} ${diffDays === 1 ? 'DÍA RESTANTE' : 'DÍAS RESTANTES'}`}
+          color="#ffffff"
+          icon={Zap}
+          iconSize={14}
+        />
+      </LinearGradient>
+    </TouchableOpacity>
+  );
+}
 
 function AppWrapper() {
   const { theme, colors } = useTheme();
 
   useEffect(() => {
-    // Sincronizar el color de fondo del sistema con el tema de la app
-    SystemUI.setBackgroundColorAsync(colors.background);
+    // Register background task for notifications
+    const registerTask = async () => {
+      try {
+        await setupNotificationChannels();
+        await requestNotificationPermissions();
+        await BackgroundFetch.registerTaskAsync(BACKGROUND_NOTIFICATION_TASK, {
+          minimumInterval: 60 * 15, // 15 minutes
+          stopOnTerminate: false, // android only
+          startOnBoot: true, // android only
+        });
+      } catch (err) {
+        console.log("Task Register failed:", err);
+      }
+    };
+    registerTask();
   }, [colors.background]);
 
   const NavigationTheme = {
@@ -896,9 +948,13 @@ function AppWrapper() {
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
-      <NavigationContainer theme={NavigationTheme}>
+      <NavigationContainer theme={NavigationTheme} ref={navigationRef}>
         <StatusBar style={theme === "dark" ? "light" : "dark"} />
-        <AppNavigation />
+        <View style={{ flex: 1 }}>
+          <GlobalTrialBanner />
+          <AppNavigation />
+          <GlobalUI />
+        </View>
       </NavigationContainer>
     </View>
   );
@@ -906,14 +962,18 @@ function AppWrapper() {
 
 export default function App() {
   return (
-    <SafeAreaProvider>
-      <ThemeProvider>
-        <AuthProvider>
+    <GestureHandlerRootView style={{ flex: 1 }}>
+      <SafeAreaProvider>
+        <ThemeProvider>
           <AlertProvider>
-            <AppWrapper />
+            <LanguageProvider>
+              <AuthProvider>
+                <AppWrapper />
+              </AuthProvider>
+            </LanguageProvider>
           </AlertProvider>
-        </AuthProvider>
-      </ThemeProvider>
-    </SafeAreaProvider>
+        </ThemeProvider>
+      </SafeAreaProvider>
+    </GestureHandlerRootView>
   );
 }

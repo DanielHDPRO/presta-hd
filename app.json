@@ -24,7 +24,8 @@
         "backgroundColor": "#05070a"
       },
       "package": "com.prestahd.pro",
-      "icon": "./assets/adaptive_icon_fixed_1777437140685.png",
+      "versionCode": 1,
+      "icon": "./assets/adaptive-icon.png",
       "googleServicesFile": "./google-services.json",
       "navigationBar": {
         "backgroundColor": "#05070a",
@@ -46,7 +47,8 @@
           "icon": "./assets/icon.png",
           "color": "#00e5ff"
         }
-      ]
+      ],
+      "expo-secure-store"
     ]
   }
 }

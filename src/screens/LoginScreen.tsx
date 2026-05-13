@@ -15,9 +15,13 @@ import {
 import { useAuth } from "../contexts/AuthContext";
 import { useTheme } from "../contexts/ThemeContext";
 import { useAlert } from "../contexts/AlertContext";
-import { Mail, Lock, Eye, EyeOff, Chrome, User, ChevronLeft } from "lucide-react-native";
+import { Mail, Lock, Eye, EyeOff, Chrome, User, ChevronLeft, Fingerprint } from "lucide-react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import Animated, { FadeIn, FadeInUp, FadeInDown, ZoomIn } from "react-native-reanimated";
+import * as LocalAuthentication from 'expo-local-authentication';
+import * as SecureStore from 'expo-secure-store';
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { useEffect } from "react";
 
 const { width, height } = Dimensions.get("window");
 
@@ -32,6 +36,49 @@ export const LoginScreen = ({ navigation }: any) => {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [isBiometricAvailable, setIsBiometricAvailable] = useState(false);
+
+  useEffect(() => {
+    const checkBiometrics = async () => {
+      const enabled = await AsyncStorage.getItem("userBiometricsEnabled");
+      const hasHardware = await LocalAuthentication.hasHardwareAsync();
+      const isEnrolled = await LocalAuthentication.isEnrolledAsync();
+      
+      if (enabled === "true" && hasHardware && isEnrolled) {
+        setIsBiometricAvailable(true);
+        // Automatically trigger biometrics on mount if enabled
+        setTimeout(handleBiometricLogin, 500);
+      }
+    };
+    checkBiometrics();
+  }, []);
+
+  const handleBiometricLogin = async () => {
+    try {
+      const result = await LocalAuthentication.authenticateAsync({
+        promptMessage: "Inicia sesión con tu huella",
+        cancelLabel: "Cancelar",
+        fallbackLabel: "Usar Contraseña",
+        disableDeviceFallback: false,
+      });
+
+      if (result.success) {
+        const storedEmail = await SecureStore.getItemAsync("user_email");
+        const storedPass = await SecureStore.getItemAsync("user_password");
+
+        if (storedEmail && storedPass) {
+          setLoading(true);
+          await loginWithEmail(storedEmail, storedPass);
+        } else {
+          showAlert({ title: "Atención", message: "Debes iniciar sesión con contraseña una vez para activar la huella.", type: "info" });
+        }
+      }
+    } catch (error) {
+      console.log("Biometric error", error);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const handleAction = async () => {
     if (mode === "login") {
@@ -40,6 +87,12 @@ export const LoginScreen = ({ navigation }: any) => {
       setLoading(true);
       try {
         await loginWithEmail(email, password);
+        // After successful login, if biometrics is supported, store credentials
+        const enabled = await AsyncStorage.getItem("userBiometricsEnabled");
+        if (enabled === "true") {
+          await SecureStore.setItemAsync("user_email", email);
+          await SecureStore.setItemAsync("user_password", password);
+        }
       } catch (error: any) {
         showAlert({ title: "Error", message: "Credenciales incorrectas", type: "error" });
       } finally {
@@ -98,6 +151,16 @@ export const LoginScreen = ({ navigation }: any) => {
           entering={FadeIn.delay(500).duration(2000)}
           style={[styles.aura, { bottom: -100, left: -50, backgroundColor: "#8b5cf610" }]}
         />
+
+        {/* Background Grid - Master Aesthetic */}
+        <View style={styles.backgroundGrid} pointerEvents="none">
+          {[...Array(8)].map((_, i) => (
+            <View key={`v-${i}`} style={[styles.gridLineV, { left: `${(i + 1) * 12.5}%` }]} />
+          ))}
+          {[...Array(15)].map((_, i) => (
+            <View key={`h-${i}`} style={[styles.gridLineH, { top: `${(i + 1) * 7}%` }]} />
+          ))}
+        </View>
 
         <KeyboardAvoidingView
           behavior={Platform.OS === "ios" ? "padding" : "height"}
@@ -219,6 +282,16 @@ export const LoginScreen = ({ navigation }: any) => {
                   <Chrome size={20} color="white" style={styles.googleIcon} />
                   <Text style={styles.googleButtonText}>Google</Text>
                 </TouchableOpacity>
+
+                {isBiometricAvailable && (
+                  <TouchableOpacity
+                    style={[styles.googleButton, { marginTop: 12, borderColor: colors.primary + '40' }]}
+                    onPress={handleBiometricLogin}
+                  >
+                    <Fingerprint size={20} color={colors.primary} style={styles.googleIcon} />
+                    <Text style={[styles.googleButtonText, { color: colors.primary }]}>Usar Huella</Text>
+                  </TouchableOpacity>
+                )}
               </View>
 
               <TouchableOpacity 
@@ -241,8 +314,11 @@ export const LoginScreen = ({ navigation }: any) => {
 };
 
 const getStyles = (colors: any) => StyleSheet.create({
-  container: { flex: 1 },
+  container: { flex: 1, backgroundColor: "#05070a" },
   background: { flex: 1, padding: 25 },
+  backgroundGrid: { ...StyleSheet.absoluteFillObject, opacity: 0.03 },
+  gridLineV: { position: 'absolute', height: '100%', width: 1, backgroundColor: '#00e5ff' },
+  gridLineH: { position: 'absolute', width: '100%', height: 1, backgroundColor: '#00e5ff' },
   aura: { position: "absolute", width: 350, height: 350, borderRadius: 175 },
   flex: { flex: 1 },
   backButton: {

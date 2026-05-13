@@ -7,7 +7,7 @@ import {
   Modal,
   Dimensions,
 } from "react-native";
-import { AlertCircle, CheckCircle2, Info, AlertTriangle } from "lucide-react-native";
+import { AlertCircle, CheckCircle, Info, AlertTriangle } from "lucide-react-native";
 import Animated, { 
   FadeIn, 
   FadeOut, 
@@ -54,7 +54,7 @@ export const CustomAlert: React.FC<CustomAlertProps> = ({
   const getIcon = () => {
     switch (type) {
       case "success":
-        return <CheckCircle2 size={36} color="#00e5ff" />;
+        return <CheckCircle size={36} color="#00e5ff" />;
       case "error":
         return <AlertCircle size={36} color="#ef4444" />;
       case "warning":

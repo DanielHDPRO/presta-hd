@@ -24,6 +24,7 @@ import {
   Search,
   Trash2,
 } from "lucide-react-native";
+import { ScreenHeader } from "../components/ScreenHeader";
 import { db, auth } from "../firebase";
 import { useAuth } from "../contexts/AuthContext";
 import { useTheme } from "../contexts/ThemeContext";
@@ -173,8 +174,15 @@ export const CashflowScreen = ({ navigation }: any) => {
         )}
       </View>
       <View style={styles.transactionInfo}>
-        <Text style={styles.categoryText}>{item.category.toUpperCase()}</Text>
-        <Text style={styles.descText}>
+        <View style={styles.solidPillRow}>
+          <View style={[styles.solidPill, { backgroundColor: item.type === "ingreso" ? colors.primary + "15" : colors.danger + "15", borderColor: item.type === "ingreso" ? colors.primary : colors.danger }]}>
+            <Text style={[styles.solidPillText, { color: item.type === "ingreso" ? colors.primary : colors.danger }]}>{item.category.toUpperCase()}</Text>
+          </View>
+          <View style={styles.solidPill}>
+            <Text style={styles.solidPillText}>{item.date ? item.date.split("T")[0] : "Hoy"}</Text>
+          </View>
+        </View>
+        <Text style={styles.descText} numberOfLines={1}>
           {item.description || "Sin descripción"}
         </Text>
       </View>
@@ -197,21 +205,21 @@ export const CashflowScreen = ({ navigation }: any) => {
   );
 
   return (
-    <SafeAreaView style={styles.container}>
-      <View style={styles.header}>
-        <TouchableOpacity onPress={() => navigation.openDrawer()}>
-          <Menu size={26} color={colors.text} />
-        </TouchableOpacity>
-        <Text style={styles.headerTitle}>Caja del Día</Text>
-        <View style={styles.headerIcons}>
+    <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]}>
+      <StatusBar barStyle={theme === "dark" ? "light-content" : "dark-content"} />
+
+      <ScreenHeader 
+        title="Caja del Día" 
+        navigation={navigation}
+        rightElement={
           <TouchableOpacity
-            style={styles.addButton}
+            style={styles.headerAddBtn}
             onPress={() => setIsModalOpen(true)}
           >
-            <Plus size={24} color={colors.onPrimary} />
+            <Plus size={24} color={colors.primary} />
           </TouchableOpacity>
-        </View>
-      </View>
+        }
+      />
 
       <View style={styles.summaryContainer}>
         <View style={styles.balanceCard}>
@@ -367,6 +375,14 @@ const getStyles = (colors: any) => StyleSheet.create({
     paddingBottom: 20,
     backgroundColor: colors.background,
   },
+  headerAddBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: colors.primary + "15",
+    alignItems: "center",
+    justifyContent: "center",
+  },
   headerTitle: {
     fontSize: 24,
     fontWeight: "900",
@@ -454,9 +470,19 @@ const getStyles = (colors: any) => StyleSheet.create({
   incomeIcon: { backgroundColor: colors.primary + "15" },
   expenseIcon: { backgroundColor: "#ef444415" },
   transactionInfo: { flex: 1 },
-  categoryText: { color: colors.text, fontSize: 15, fontWeight: "800" },
-  descText: { color: colors.subtext, fontSize: 12, marginTop: 2 },
-  amountText: { fontSize: 16, fontWeight: "900" },
+  solidPillRow: { flexDirection: "row", gap: 6, marginBottom: 6 },
+  solidPill: { 
+    paddingHorizontal: 8, 
+    paddingVertical: 3, 
+    borderRadius: 8, 
+    backgroundColor: colors.background, 
+    borderWidth: 1, 
+    borderColor: colors.border,
+    alignSelf: 'flex-start'
+  },
+  solidPillText: { fontSize: 9, fontWeight: "900", color: colors.subtext },
+  descText: { color: colors.text, fontSize: 13, fontWeight: "700" },
+  amountText: { fontSize: 18, fontWeight: "900" },
   incomeText: { color: colors.primary },
   expenseText: { color: colors.danger },
 

@@ -33,6 +33,7 @@ import {
 import { LinearGradient } from "expo-linear-gradient";
 import { useAuth } from "../contexts/AuthContext";
 import { useTheme } from "../contexts/ThemeContext";
+import { PremiumLabel } from "../components/PremiumLabel";
 
 const { width } = Dimensions.get("window");
 
@@ -239,29 +240,12 @@ export const MembershipScreen = ({ navigation }: any) => {
                 end={{ x: 1, y: 1 }}
               />
               <View style={styles.trialHeader}>
-                <View style={styles.trialBadge}>
-                  <Gift size={14} color="#a855f7" />
-                  <Text style={styles.trialBadgeText}>PRUEBA GRATUITA</Text>
-                </View>
-                <View
-                  style={[
-                    styles.daysChip,
-                    { borderColor: daysLeft < 3 ? "#ef4444" : "#a855f7" },
-                  ]}
-                >
-                  <Clock
-                    size={12}
-                    color={daysLeft < 3 ? "#ef4444" : "#a855f7"}
-                  />
-                  <Text
-                    style={[
-                      styles.daysChipText,
-                      { color: daysLeft < 3 ? "#ef4444" : "#a855f7" },
-                    ]}
-                  >
-                    {daysLeft} DÍAS
-                  </Text>
-                </View>
+                <PremiumLabel text="PRUEBA GRATUITA" color="#a855f7" icon={Gift} />
+                <PremiumLabel 
+                  text={`${daysLeft} DÍAS`} 
+                  color={daysLeft < 3 ? "#ef4444" : "#a855f7"} 
+                  icon={Clock} 
+                />
               </View>
 
               <Text style={styles.trialTitle}>
@@ -344,7 +328,7 @@ export const MembershipScreen = ({ navigation }: any) => {
                         { backgroundColor: plan.color },
                       ]}
                     >
-                      <Text style={styles.popularBadgeText}>POPULAR</Text>
+                      <Text style={styles.popularBadgeText}>TOP</Text>
                     </View>
                   )}
                   <PlanIcon
@@ -368,18 +352,13 @@ export const MembershipScreen = ({ navigation }: any) => {
                     S/ {plan.price}
                   </Text>
                   {plan.savings ? (
-                    <View
-                      style={[
-                        styles.savingsBadge,
-                        { backgroundColor: plan.color + "20" },
-                      ]}
-                    >
-                      <Text style={[styles.savingsText, { color: plan.color }]}>
-                        {plan.savings}
-                      </Text>
-                    </View>
+                    <PremiumLabel 
+                      text={plan.savings} 
+                      color={plan.color} 
+                      style={{ marginTop: 4 }}
+                    />
                   ) : (
-                    <View style={{ height: 22 }} />
+                    <View style={{ height: 26 }} />
                   )}
                 </TouchableOpacity>
               );

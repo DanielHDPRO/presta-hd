@@ -41,59 +41,69 @@ import {
   CalendarDays,
   CalendarRange,
   Clock,
+  Star,
+  ArrowRight,
+  Siren,
+  Banknote,
+  Users,
+  TrendingUp,
+  MapPin,
 } from "lucide-react-native";
 import * as Location from "expo-location";
+import { localDb } from "../services/localDb";
 import { LoanService, PaymentFrequency } from "../services/LoanService";
-import { db, auth, storage } from "../firebase";
-import { useAuth } from "../contexts/AuthContext";
-import { useTheme } from "../contexts/ThemeContext";
-import {
+import { 
+  doc, 
+  getDoc, 
+  setDoc,
+  updateDoc,
+  onSnapshot,
   collection,
   query,
-  where,
-  onSnapshot,
-  doc,
-  setDoc,
-  deleteDoc,
-  getDocs,
-  getDoc,
+  where
 } from "@react-native-firebase/firestore";
-// LinearGradient removed for stability
+import { db, auth, storage } from "../firebase";
+import { formatShortDate, getTodayStr } from "../utils/dateUtils";
+import { useAuth } from "../contexts/AuthContext";
+import { useTheme } from "../contexts/ThemeContext";
+import { LinearGradient } from "expo-linear-gradient";
 import Animated, { ZoomIn, FadeInDown, FadeInRight, LinearTransition } from "react-native-reanimated";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { Star, ArrowRight } from "lucide-react-native";
 import { useAlert } from "../contexts/AlertContext";
 import { addNotification } from "../services/NotificationService";
 import * as ImagePicker from "expo-image-picker";
 
+import { PremiumLabel } from "../components/PremiumLabel";
+import { ClientFlyAnimation } from "../components/ClientFlyAnimation";
+import { ScreenHeader } from "../components/ScreenHeader";
+
 export const ClientsScreen = ({ navigation, route }: any) => {
+
   const { theme, colors } = useTheme();
   const styles = React.useMemo(() => getStyles(colors), [colors]);
   const { profile } = useAuth();
   const { showAlert } = useAlert();
   const [localization, setLocalization] = useState({ code: "+51", currency: "S/.", flag: "🇵🇪" });
-  const [clients, setClients] = useState<any[]>([]);
+  const [clients, setClients] = useState([]);
   const [clientBalances, setClientBalances] = useState<Record<string, number>>({});
-  const [activeTab, setActiveTab] = useState<"ACTIVOS" | "ANTIGUOS">("ACTIVOS");
+  const [clientTotalAmounts, setClientTotalAmounts] = useState<Record<string, number>>({});
+  const [activeTab, setActiveTab] = useState("ACTIVOS");
   const [loading, setLoading] = useState(true);
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [newName, setNewName] = useState("");
-  const [newAreaCode, setNewAreaCode] = useState(localization.code);
+  const [newClientName, setNewClientName] = useState("");
   const [newPhone, setNewPhone] = useState("");
   const [newDni, setNewDni] = useState("");
-  const [newPhotoUri, setNewPhotoUri] = useState<string | null>(null);
+  const [newPhotoUri, setNewPhotoUri] = useState(null);
 
   const [newAddress, setNewAddress] = useState("");
-  const [newCoords, setNewCoords] = useState<{
-    lat: number;
-    lng: number;
-  } | null>(null);
+  const [newCoords, setNewCoords] = useState(null);
   const [isSaving, setIsSaving] = useState(false);
   const [isLocating, setIsLocating] = useState(false);
   const [search, setSearch] = useState("");
   const [isSearching, setIsSearching] = useState(false);
+  const [isFlying, setIsFlying] = useState(false);
   // 3-dot Action Sheet
-  const [actionClient, setActionClient] = useState<any | null>(null);
+  const [actionClient, setActionClient] = useState(null);
   const [isActionSheetOpen, setIsActionSheetOpen] = useState(false);
 
 
@@ -102,8 +112,8 @@ export const ClientsScreen = ({ navigation, route }: any) => {
   const [editName, setEditName] = useState("");
   const [editPhone, setEditPhone] = useState("");
   const [editAddress, setEditAddress] = useState("");
-  const [editPhotoUri, setEditPhotoUri] = useState<string | null>(null);
-  const [editLoanDate, setEditLoanDate] = useState<Date>(new Date());
+  const [editPhotoUri, setEditPhotoUri] = useState(null);
+  const [editLoanDate, setEditLoanDate] = useState(new Date());
   const [editLoanBalance, setEditLoanBalance] = useState("");
   const [showLoanDatePicker, setShowLoanDatePicker] = useState(false);
   const [hasActiveLoanToEdit, setHasActiveLoanToEdit] = useState(false);
@@ -112,17 +122,26 @@ export const ClientsScreen = ({ navigation, route }: any) => {
   const [editLoanAmount, setEditLoanAmount] = useState("");
   const [editLoanInterest, setEditLoanInterest] = useState("");
   const [editLoanInstallments, setEditLoanInstallments] = useState("");
-  const [editLoanFrequency, setEditLoanFrequency] = useState<PaymentFrequency>("diario");
+  const [editLoanFrequency, setEditLoanFrequency] = useState("diario");
+  const [initialAmount, setInitialAmount] = useState("");
+  const [initialInterest, setInitialInterest] = useState("");
+  const [initialInstallments, setInitialInstallments] = useState("");
+  const [initialFrequency, setInitialFrequency] = useState("diario");
+  const [initialDate, setInitialDate] = useState(new Date());
+  const [initialPaidCount, setInitialPaidCount] = useState(0);
+  const [editingLoanId, setEditingLoanId] = useState<string | null>(null);
+  const [editIncludeSundays, setEditIncludeSundays] = useState(false);
 
   // Routes System
-  const [routes, setRoutes] = useState<any[]>([]);
+  const [routes, setRoutes] = useState([]);
   const [selectedRouteId, setSelectedRouteId] = useState("general");
   const [showRoutePicker, setShowRoutePicker] = useState(false);
 
   // Loan start dates per client
-  const [clientLoanDates, setClientLoanDates] = useState<Record<string, string>>({});
-  const [clientActiveLoanIds, setClientActiveLoanIds] = useState<Record<string, string>>({});
-  const [clientStatuses, setClientStatuses] = useState<Record<string, "overdue" | "pending_today" | "up_to_date">>({});
+  const [clientLoanDates, setClientLoanDates] = useState({});
+  const [clientActiveLoanIds, setClientActiveLoanIds] = useState({});
+  const [clientStatuses, setClientStatuses] = useState<Record<string, string>>({});
+  const [clientReputations, setClientReputations] = useState({});
 
   // Welcome Guide State
   const [showWelcomeGuide, setShowWelcomeGuide] = useState(false);
@@ -142,12 +161,28 @@ export const ClientsScreen = ({ navigation, route }: any) => {
     checkFirstTime();
   }, []);
 
+  const handleAmountChange = (text: string) => {
+    setEditLoanAmount(text);
+    const amountNum = parseFloat(text) || 0;
+    const interestNum = parseFloat(editLoanInterest) || 20;
+    const total = amountNum * (1 + interestNum / 100);
+    setEditLoanBalance(total.toFixed(2));
+  };
+
+  const handleInterestChange = (text: string) => {
+    setEditLoanInterest(text);
+    const amountNum = parseFloat(editLoanAmount) || 0;
+    const interestNum = parseFloat(text) || 0;
+    const total = amountNum * (1 + interestNum / 100);
+    setEditLoanBalance(total.toFixed(2));
+  };
+
   useEffect(() => {
-    if (route?.params?.openAdd) {
+    if (route && route.params && route.params.openAdd) {
       setIsModalOpen(true);
       navigation.setParams({ openAdd: undefined });
     }
-  }, [route?.params?.openAdd]);
+  }, [route && route.params && route.params.openAdd]);
 
   const finishGuide = async () => {
     setShowWelcomeGuide(false);
@@ -184,94 +219,78 @@ export const ClientsScreen = ({ navigation, route }: any) => {
       mediaTypes: ImagePicker.MediaTypeOptions.Images,
       allowsEditing: true,
       aspect: [1, 1],
-      quality: 0.5,
+      quality: 0.3,
+      base64: true,
     });
     if (!result.canceled && result.assets && result.assets.length > 0) {
-      setNewPhotoUri(result.assets[0].uri);
+      setNewPhotoUri(`data:image/jpeg;base64,${result.assets[0].base64}`);
     }
   };
 
   const handleAddClient = async () => {
-    if (!newName.trim()) {
-      showAlert({ title: "Error", message: "El nombre es obligatorio", type: "error" });
+    const fullName = newClientName.trim();
+    if (!fullName) {
+      showAlert({ title: "Error", message: "El nombre completo es obligatorio", type: "error" });
       return;
     }
     setIsSaving(true);
     try {
       const uid = auth.currentUser?.uid;
-      const ownerId = profile?.ownerId || uid;
-      const clientId = Math.random().toString(36).substring(7);
-      // Autocompletar código de área si falta
+      const ownerId = (profile ? profile.ownerId : undefined) || uid || "anonymous";
+      const clientId = `client_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
+      
+      // Safety phone completion
       let fullPhone = newPhone.trim();
       if (fullPhone && !fullPhone.startsWith("+")) {
-        // Si empieza con 9 y tiene 9 dígitos, es un celular local de Perú
         const onlyDigits = fullPhone.replace(/[^0-9]/g, "");
-        if (onlyDigits.length === 9 && onlyDigits.startsWith("9")) {
-          fullPhone = (localization.code || "+51") + onlyDigits;
-        } else {
-          fullPhone = (localization.code || "+51") + onlyDigits;
-        }
+        fullPhone = (localization.code || "+51") + onlyDigits;
       }
 
-      let uploadedPhotoUrl = "";
-      if (newPhotoUri) {
-        try {
-          const fileName = newPhotoUri.substring(newPhotoUri.lastIndexOf('/') + 1);
-          const reference = storage.ref(`clients/${clientId}/${fileName}`);
-          await reference.putFile(newPhotoUri);
-          uploadedPhotoUrl = await reference.getDownloadURL();
-        } catch (imgError) {
-          console.log("Error uploading image:", imgError);
-          // Opcional: mostrar alerta de que la foto no se subió
-        }
-      }
+      // Base64 storage to avoid cloud permissions and stay "Local-First"
+      let uploadedPhotoUrl = newPhotoUri || "";
 
       const newClient = {
         id: clientId,
-        name: newName,
+        name: fullName,
         dni: newDni.trim(),
         phone: fullPhone,
-        address: newAddress,
+        address: newAddress.trim(),
         photoURL: uploadedPhotoUrl,
-        ownerId: profile?.ownerId || uid,
-        createdBy: uid,
+        ownerId: ownerId,
+        createdBy: uid || "anonymous",
         createdAt: new Date().toISOString(),
-        date: (() => {
-          const today = new Date();
-          const day = String(today.getDate()).padStart(2, '0');
-          const months = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
-          const month = months[today.getMonth()];
-          const year = today.getFullYear();
-          return `${day} ${month}. ${year}`;
-        })(),
+        date: new Date().toLocaleDateString('es-ES', { day: '2-digit', month: 'short', year: 'numeric' }),
         balance: 0,
         routeId: selectedRouteId || "general",
       };
 
-      const today = new Date();
-      const day = String(today.getDate()).padStart(2, '0');
-      const months = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
-      const month = months[today.getMonth()];
-      const year = today.getFullYear();
-      const dateStr = `${day} ${month}. ${year}`;
+      console.log("[ClientsScreen] Saving client:", clientId);
+      await db.collection("clients").doc(clientId).set(newClient);
+      
+      // Fire-and-forget notification (Non-blocking)
+      try {
+        addNotification(
+          ownerId, 
+          "Nuevo Cliente", 
+          `${fullName} ha sido registrado exitosamente.`, 
+          "new_client"
+        );
+      } catch (e) {}
 
-      await addNotification(ownerId, {
-        title: "Nuevo Cliente",
-        message: `${newName} ha sido registrado exitosamente.`,
-        type: "success",
-        date: dateStr,
-      });
-
-      await setDoc(doc(db, "clients", clientId), newClient);
-      showAlert({ title: "¡Éxito!", message: "Cliente agregado correctamente", type: "success" });
+      setIsFlying(true); // Trigger premium animation
       setIsModalOpen(false);
-      setNewName("");
+      setNewClientName("");
       setNewPhone("");
       setNewDni("");
       setNewAddress("");
       setNewPhotoUri(null);
     } catch (error: any) {
-      showAlert({ title: "Error", message: error.message, type: "error" });
+      console.error("[ClientsScreen] handleAddClient CRITICAL Error:", error);
+      showAlert({ 
+        title: "Error al crear cliente", 
+        message: "No se pudo guardar el cliente. Verifique su conexión e intente de nuevo.", 
+        type: "error" 
+      });
     } finally {
       setIsSaving(false);
     }
@@ -282,88 +301,106 @@ export const ClientsScreen = ({ navigation, route }: any) => {
     if (!auth.currentUser) return;
     const uid = auth.currentUser.uid;
 
-    if (route?.params?.openAdd) {
+    if (route && route.params && route.params.openAdd) {
       setIsModalOpen(true);
       navigation.setParams({ openAdd: undefined });
     }
 
-    const targetUid = profile?.ownerId || uid;
-    const isCollector = profile?.role === "collector";
+    const targetUid = (profile ? profile.ownerId : undefined) || uid;
+    const isCollector = (profile ? profile.role : undefined) === "collector";
     
-    // Listen to Clients - Robust query
-    const q = isCollector
-      ? query(
-          collection(db, "clients"),
-          where("ownerId", "==", targetUid),
-          where("createdBy", "==", uid),
-        )
-      : query(collection(db, "clients"), where("ownerId", "==", targetUid));
+    // LOCAL DATA LOAD (Nativo Local)
+    const loadLocal = async () => {
+      const cachedClients = await localDb.getAll("clients_cache_" + targetUid);
+      const cachedLoans = await localDb.getAll("loans_cache_" + targetUid);
+      if (cachedClients.length > 0) setClients(cachedClients as any);
+      if (cachedLoans.length > 0) setLoading(false);
+    };
+    loadLocal();
 
-    const unsubscribe = onSnapshot(q, (snap) => {
-      console.log(`[ClientsScreen] Retrieved ${snap.docs.length} clients for UID: ${uid}`);
-      const firestoreClients = snap.docs.map((doc) => ({
-        id: doc.id,
-        ...doc.data(),
-      }));
-      setClients(firestoreClients);
+    // Listen to Clients
+    const q = isCollector 
+        ? db.collection("clients").where("ownerId", "==", targetUid).where("createdBy", "==", uid)
+        : db.collection("clients").where("ownerId", "==", targetUid);
+      
+    const unsubscribe = q.onSnapshot((snap) => {
+      const data = snap.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+      setClients(data);
       setLoading(false);
+      localDb.saveFullCollection("clients_cache_" + targetUid, data);
     }, (error) => {
       console.error("[ClientsScreen] Firestore Error:", error);
-      showAlert({ title: "Error de Conexión", message: "No se pudieron cargar los clientes: " + error.message, type: "error" });
       setLoading(false);
     });
 
     // INCLUSIVE SYNC: Collectors see ALL loans of THEIR clients
-    const qLoans = query(
-      collection(db, "loans"),
-      where("ownerId", "==", targetUid)
-    );
-    
-    const unsubLoans = onSnapshot(qLoans, (snap) => {
+    const unsubLoans = db.collection("loans").where("ownerId", "==", targetUid).onSnapshot((snap) => {
       const balanceMap: Record<string, number> = {};
+      const totalAmountMap: Record<string, number> = {};
       const dateMap: Record<string, string> = {};
       const loanIdMap: Record<string, string> = {};
       const statusMap: Record<string, any> = {};
-      const today = new Date().toISOString().split("T")[0];
+      const activeCountMap: Record<string, number> = {};
+      const paidCountMap: Record<string, number> = {};
+      const today = getTodayStr();
 
+      // 1. DEDUPLICAR PRÉSTAMOS: Solo nos quedamos con el más reciente por cliente
+      const rawLoans = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      const dedupedLoans = LoanService.getDeduplicatedLoans(rawLoans);
+
+      const loanMap: any = {};
+      const lIdMap: any = {};
+      const dMap: any = {};
+
+      dedupedLoans.forEach((loan: any) => {
+        const clientId = String(loan.clientId || "").trim();
+        if (!clientId) return;
+
+        loanMap[clientId] = loan;
+        lIdMap[clientId] = loan.id;
+        dMap[clientId] = loan.startDate || "";
+      });
+
+      // (Re-using provided variables for logic flow)
       snap.docs.forEach((doc) => {
         try {
           const loan = doc.data();
-          // FORCED STANDARDIZATION: Trim and stringify clientId to ensure perfect matching
           const rawClientId = loan.clientId;
           if (!rawClientId) return;
           const clientId = String(rawClientId).trim();
 
+          if (loan.status === "paid") {
+            paidCountMap[clientId] = (paidCountMap[clientId] || 0) + 1;
+          } else if (loan.status === "active") {
+            activeCountMap[clientId] = (activeCountMap[clientId] || 0) + 1;
+          }
+
+          totalAmountMap[clientId] = (totalAmountMap[clientId] || 0) + (Number(loan.totalAmount) || 0);
+
           if (loan.status !== "paid" && loan.status !== "cancelled") {
-            const balance = Number(loan.balance || 0);
+            const stats = LoanService.calculateLoanStats(loan);
+            const balance = stats.remainingBalance;
+            
             balanceMap[clientId] = (balanceMap[clientId] || 0) + balance;
             
-            // Lightweight Semaphore Logic
             let currentStatus = statusMap[clientId] || "up_to_date";
-            
-            // Defensive check for schedule array
-            if (Array.isArray(loan.schedule)) {
-              const hasOverdue = loan.schedule.some((s: any) => 
-                s.status === "overdue" || (s.status === "pending" && s.date && s.date < today)
+
+            if (stats.isOverdue) {
+              currentStatus = "overdue";
+            } else {
+              const hasToday = Array.isArray(loan.schedule) && loan.schedule.some((s: any) =>
+                s.date === today && s.status === "pending"
               );
-              if (hasOverdue) {
-                currentStatus = "overdue";
-              } else {
-                const hasToday = loan.schedule.some((s: any) => 
-                  s.date === today && s.status === "pending"
-                );
-                if (hasToday && currentStatus !== "overdue") {
-                  currentStatus = "pending_today";
-                }
+              if (hasToday && currentStatus !== "overdue") {
+                currentStatus = "pending_today";
               }
             }
             statusMap[clientId] = currentStatus;
+          }
 
-            // Ensure we have a reference to the latest loan for editing, even if it's missing a date
-            if (!loanIdMap[clientId] || (loan.startDate && (!dateMap[clientId] || loan.startDate > dateMap[clientId]))) {
-              dateMap[clientId] = loan.startDate || "";
-              loanIdMap[clientId] = doc.id;
-            }
+          if (!loanIdMap[clientId] || (loan.startDate && (!dateMap[clientId] || loan.startDate > dateMap[clientId]))) {
+            dateMap[clientId] = loan.startDate || "";
+            loanIdMap[clientId] = doc.id;
           }
         } catch (err) {
           console.error("[ClientsScreen] Error processing loan doc:", doc.id, err);
@@ -371,25 +408,46 @@ export const ClientsScreen = ({ navigation, route }: any) => {
       });
 
       setClientBalances(balanceMap);
-      setClientLoanDates(dateMap);
-      setClientActiveLoanIds(loanIdMap);
+      setClientTotalAmounts(totalAmountMap);
+      setClientLoanDates(dMap);
+      setClientActiveLoanIds(lIdMap);
+      
+      clients.forEach(c => {
+        const cid = String(c.id).trim();
+        if (statusMap[cid]) return;
+        
+        if ((activeCountMap[cid] || 0) === 0 && (paidCountMap[cid] || 0) > 0) {
+          statusMap[cid] = "paid_premium";
+        }
+      });
       setClientStatuses(statusMap);
+
+      const lData = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      localDb.saveFullCollection("loans_cache_" + targetUid, lData);
+
+      const reputationMap: Record<string, number> = {};
+      Object.keys(paidCountMap).forEach(cid => {
+        const total = (activeCountMap[cid] || 0) + (paidCountMap[cid] || 0);
+        const ratio = (paidCountMap[cid] || 0) / total;
+        reputationMap[cid] = Math.max(1, Math.min(5, Math.ceil(ratio * 5) || 3));
+      });
+      setClientReputations(reputationMap);
     }, (error) => {
       console.error("[ClientsScreen] Loan Sync Error:", error);
     });
 
     // Load Routes
-    const qRoutes = query(collection(db, "routes"), where("ownerId", "==", targetUid));
-    const unsubRoutes = onSnapshot(qRoutes, (snap) => {
+    const qRoutes = db.collection("routes").where("ownerId", "==", targetUid);
+    const unsubRoutes = qRoutes.onSnapshot((snap) => {
       const firestoreRoutes = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      if (firestoreRoutes.length === 0) {
-        // Create default route if none exists
+      if (snap.docs.length === 0) {
         const defaultRoute = { 
           id: "general", 
           name: "Ruta General", 
-          ownerId: targetUid 
+          ownerId: targetUid,
+          createdAt: new Date().toISOString()
         };
-        setDoc(doc(db, "routes", "general"), defaultRoute);
+        db.collection("routes").doc("general").set(defaultRoute);
         setRoutes([defaultRoute]);
       } else {
         setRoutes(firestoreRoutes);
@@ -401,21 +459,19 @@ export const ClientsScreen = ({ navigation, route }: any) => {
       unsubLoans();
       unsubRoutes();
     };
-  }, [profile?.ownerId]);
+  }, [(profile ? profile.ownerId : undefined)]);
 
   // Derived stats from real data
   const isClientActive = (c: any) => {
-    // 1. If they owe money, they are active
-    if ((clientBalances[c.id] ?? 0) > 0) return true;
+    const clientId = String(c.id).trim();
+    if ((clientBalances[clientId] ?? 0) > 0) return true;
     
-    // 2. If their status is explicitly ACTIVO, show them
-    if (c.status === "ACTIVO") return true;
+    if (c.status === "ACTIVO" || clientStatuses[clientId] === "paid_premium") return true;
 
-    // 3. Default fallback for newly created
     if (c.createdAt) {
       const createdDate = new Date(c.createdAt);
       const diffDays = (Date.now() - createdDate.getTime()) / (1000 * 3600 * 24);
-      if (diffDays < 30) return true; // Extended to 30 days
+      if (diffDays < 90) return true; 
     }
     
     return false;
@@ -424,23 +480,17 @@ export const ClientsScreen = ({ navigation, route }: any) => {
   const activeClients = clients.filter(isClientActive);
   const oldClients = clients.filter(c => !isClientActive(c));
   
-  // FIXED: Search now looks through ALL clients regardless of tab
   const filteredClients = clients.filter((c) => {
-    const name = c?.name || "";
+    const name = (c ? c.name : undefined) || "";
     return name.toLowerCase().includes(search.toLowerCase());
   });
   
-  // If searching, show all matches. If not, respect tabs.
   const displayedClients = search.trim().length > 0 
     ? filteredClients 
     : (activeTab === "ACTIVOS" ? activeClients : oldClients);
 
-  // Robust balance calculation: Only sum balances for clients that actually exist in our list
-  const totalBalance = Object.keys(clientBalances).reduce((sum, clientId) => {
-    const exists = clients.some(c => c.id === clientId);
-    if (!exists) return sum;
-    return sum + (clientBalances[clientId] || 0);
-  }, 0);
+  const totalBalance = Object.keys(clientBalances).reduce((sum, cid) => sum + (clientBalances[cid] || 0), 0);
+  const totalFullAmount = Object.keys(clientTotalAmounts).reduce((sum, cid) => sum + (clientTotalAmounts[cid] || 0), 0);
 
   const openActionSheet = (client: any) => {
     setActionClient(client);
@@ -450,48 +500,61 @@ export const ClientsScreen = ({ navigation, route }: any) => {
   const handleDeleteClient = (client: any) => {
     setIsActionSheetOpen(false);
     showAlert({
-      title: "Eliminar Cliente",
-      message: `¿Estás seguro de que deseas eliminar a ${client.name}? Se borrarán también todos sus préstamos y pagos asociados. Esta acción no se puede deshacer.`,
+      title: "⚠ ELIMINAR CLIENTE PERMANENTEMENTE",
+      message: `¡ATENCIÓN! ¿Estás seguro de que deseas eliminar a ${client.name}? Esta acción BORRARÁ TODOS los préstamos y abonos de este cliente en la nube. NO SE PUEDE DESHACER.`,
       type: "warning",
       onConfirm: async () => {
         try {
-          const uid = auth.currentUser?.uid;
-          const targetUid = profile?.ownerId || uid;
+          const targetUid = (profile ? profile.ownerId : undefined) || auth.currentUser?.uid || "unknown";
           
-          // 1. Delete associated Loans
-          const qLoans = query(
-            collection(db, "loans"), 
-            where("clientId", "==", client.id),
-            where("ownerId", "==", targetUid)
-          );
-          const loanSnap = await getDocs(qLoans);
-          const loanDeletes = loanSnap.docs.map(d => deleteDoc(doc(db, "loans", d.id)));
+          await LoanService.deleteClient(client.id, targetUid, db);
           
-          // 2. Delete associated Payments
-          const qPayments = query(
-            collection(db, "payments"), 
-            where("clientId", "==", client.id),
-            where("ownerId", "==", targetUid)
-          );
-          const paymentSnap = await getDocs(qPayments);
-          const paymentDeletes = paymentSnap.docs.map(d => deleteDoc(doc(db, "payments", d.id)));
-          
-          // Execute all deletes
-          await Promise.all([...loanDeletes, ...paymentDeletes]);
-          
-          // 3. Delete the Client
-          await deleteDoc(doc(db, "clients", client.id));
-          
-          await addNotification(
-            auth.currentUser?.uid || "",
-            "Cliente Eliminado",
-            `Se eliminó a ${client.name} y todos sus datos asociados.`,
-            "overdue"
-          );
+          try {
+            await addNotification(
+              auth.currentUser?.uid || "",
+              "Cliente Eliminado",
+              `Se eliminó a ${client.name} y todos sus datos asociados.`,
+              "overdue"
+            );
+          } catch (e) {}
           
           showAlert({ title: "¡Listo!", message: "Cliente y todos sus datos eliminados correctamente.", type: "success" });
         } catch (error: any) {
           showAlert({ title: "Error", message: "Error al eliminar: " + error.message, type: "error" });
+        }
+      },
+    });
+  };
+
+  const handleDeleteLoan = (loanId: string, clientName: string) => {
+    if (profile?.role === "collector") {
+      return showAlert({ 
+        title: "Acceso Restringido", 
+        message: "Como cobrador, no tienes permisos para eliminar préstamos. Contacta con el administrador.", 
+        type: "error" 
+      });
+    }
+
+    showAlert({
+      title: "⚠ ELIMINAR PRÉSTAMO",
+      message: `¿Estás seguro de que deseas eliminar permanentemente el préstamo vigente de ${clientName}? Esta acción borrará también todos sus abonos. NO SE PUEDE DESHACER.`,
+      type: "warning",
+      onConfirm: async () => {
+        try {
+          await LoanService.deleteLoan(loanId, db);
+          
+          try {
+            await addNotification(
+              auth.currentUser?.uid || "",
+              "Préstamo Eliminado",
+              `Se eliminó el préstamo de ${clientName}.`,
+              "overdue"
+            );
+          } catch (e) {}
+          
+          showAlert({ title: "¡Listo!", message: "Préstamo eliminado correctamente.", type: "success" });
+        } catch (error: any) {
+          showAlert({ title: "Error", message: "Error al eliminar préstamo: " + error.message, type: "error" });
         }
       },
     });
@@ -514,10 +577,11 @@ export const ClientsScreen = ({ navigation, route }: any) => {
       mediaTypes: ImagePicker.MediaTypeOptions.Images,
       allowsEditing: true,
       aspect: [1, 1],
-      quality: 0.5,
+      quality: 0.3,
+      base64: true,
     });
     if (!result.canceled) {
-      setEditPhotoUri(result.assets[0].uri);
+      setEditPhotoUri(`data:image/jpeg;base64,${result.assets[0].base64}`);
     }
   };
 
@@ -532,21 +596,50 @@ export const ClientsScreen = ({ navigation, route }: any) => {
     setEditLoanAmount("");
     setEditLoanInterest("");
     setEditLoanInstallments("");
+    setEditLoanDate(new Date());
+    setEditLoanFrequency("diario");
+    setHasActiveLoanToEdit(false);
+    setEditingLoanId(null);
 
-    const loanId = clientActiveLoanIds[client.id];
+    const clientId = String(client.id).trim();
+    const loanId = clientActiveLoanIds[clientId];
     if (loanId) {
+      setEditingLoanId(loanId);
       try {
         const loanSnap = await getDoc(doc(db, "loans", loanId));
         if (loanSnap.exists()) {
           const loanData = loanSnap.data();
-          setEditLoanBalance(loanData.balance?.toString() || "0");
-          setEditLoanAmount(loanData.amount?.toString() || "");
-          setEditLoanInterest(loanData.interest?.toString() || "");
-          setEditLoanInstallments(loanData.installments?.toString() || "");
-          if (loanData.startDate) {
-            setEditLoanDate(new Date(loanData.startDate));
+          let balance = loanData.balance || 0;
+          const amount = loanData.amount || 0;
+          const interest = loanData.interest || 20;
+
+          if (balance === 0 && amount > 0) {
+            balance = amount * (1 + interest / 100);
           }
-          setEditLoanFrequency(loanData.frequency || "diario");
+
+          setEditLoanBalance(balance.toString());
+          setEditLoanAmount(amount.toString());
+          setEditLoanInterest(interest.toString());
+          setInitialAmount(amount.toString());
+          setInitialInterest(interest.toString());
+          const instStr = loanData.installments?.toString() || "";
+          setEditLoanInstallments(instStr);
+          setInitialInstallments(instStr);
+
+          const freq = loanData.frequency || "diario";
+          setEditLoanFrequency(freq);
+          setInitialFrequency(freq);
+
+          if (loanData.startDate) {
+            const sDate = new Date(loanData.startDate);
+            setEditLoanDate(sDate);
+            setInitialDate(sDate);
+          }
+
+          const stats = LoanService.calculateLoanStats(loanData);
+          setInitialPaidCount(stats.paidCount);
+          setEditIncludeSundays(loanData.includeSundays || false);
+          
           setHasActiveLoanToEdit(true);
         }
       } catch (error) {
@@ -563,16 +656,6 @@ export const ClientsScreen = ({ navigation, route }: any) => {
     try {
       let finalPhotoURL = editPhotoUri;
 
-      // 1. If photo changed and it's a local URI, upload it
-      if (editPhotoUri && editPhotoUri.startsWith("file://")) {
-        const response = await fetch(editPhotoUri);
-        const blob = await response.blob();
-        const photoRef = ref(storage, `clients/${actionClient.id}_${Date.now()}.jpg`);
-        await uploadBytes(photoRef, blob);
-        finalPhotoURL = await getDownloadURL(photoRef);
-      }
-
-      // 2. Update Client
       await setDoc(
         doc(db, "clients", actionClient.id),
         { 
@@ -586,68 +669,121 @@ export const ClientsScreen = ({ navigation, route }: any) => {
         { merge: true },
       );
 
-      // 3. Update or CREATE Loan
       const balanceNum = parseFloat(editLoanBalance);
       const amountNum = parseFloat(editLoanAmount);
       const interestNum = parseFloat(editLoanInterest);
       const installmentsNum = parseInt(editLoanInstallments);
 
-      // If any loan data is provided, we process it
+      const sanitizeData = (obj: any): any => {
+        if (Array.isArray(obj)) return obj.map(sanitizeData);
+        if (obj !== null && typeof obj === 'object' && !(obj instanceof Date)) {
+          return Object.fromEntries(
+            Object.entries(obj).map(([k, v]) => [k, sanitizeData(v)])
+          );
+        }
+        if (typeof obj === 'number' && isNaN(obj)) return 0;
+        if (obj === undefined) return "";
+        return obj;
+      };
+
       if (!isNaN(amountNum) || !isNaN(balanceNum)) {
-        let loanId = clientActiveLoanIds[actionClient.id];
+        const clientId = String(actionClient.id).trim();
+        const targetUid = (profile ? profile.ownerId : undefined) || auth.currentUser?.uid;
+        let loanId = editingLoanId || clientActiveLoanIds[clientId];
+        
+        if (!loanId) {
+          loanId = await LoanService.findActiveLoanId(clientId, targetUid, db);
+        }
+
         const isNewLoan = !loanId;
         
         if (isNewLoan) {
-          loanId = Math.random().toString(36).substring(7);
+          loanId = `loan_${Date.now()}_${Math.random().toString(36).substring(7)}`;
         }
 
         const updateData: any = {
           clientId: String(actionClient.id).trim(),
           clientName: editName,
-          ownerId: profile?.ownerId || auth.currentUser?.uid,
-          startDate: editLoanDate.toISOString(),
-          status: (balanceNum > 0) ? "pending" : "paid",
+          ownerId: targetUid,
           updatedAt: new Date().toISOString()
         };
+
+        if (editLoanDate) {
+          updateData.startDate = editLoanDate.toISOString();
+        }
 
         if (isNewLoan) {
           updateData.createdAt = new Date().toISOString();
           updateData.createdBy = auth.currentUser?.uid;
         }
 
-        if (!isNaN(balanceNum)) updateData.balance = balanceNum;
+        // Only update balance/status if we have a valid number
+        if (!isNaN(balanceNum)) {
+          updateData.balance = balanceNum;
+          updateData.status = (balanceNum > 0) ? "active" : "paid";
+        }
         if (!isNaN(amountNum)) updateData.amount = amountNum;
         if (!isNaN(interestNum)) updateData.interest = interestNum;
         if (!isNaN(installmentsNum)) updateData.installments = installmentsNum;
 
-        // Recalculate totals if possible
-        if (!isNaN(amountNum) && !isNaN(interestNum)) {
-          const total = amountNum * (1 + interestNum / 100);
-          updateData.totalAmount = total;
-          updateData.frequency = editLoanFrequency;
+        const termsChanged = 
+          editLoanAmount !== initialAmount || 
+          editLoanInterest !== initialInterest || 
+          editLoanInstallments !== initialInstallments || 
+          editLoanFrequency !== initialFrequency ||
+          editLoanDate.getTime() !== initialDate.getTime();
 
-          if (!isNaN(installmentsNum) && installmentsNum > 0) {
-            const instAmount = total / installmentsNum;
-            updateData.installmentAmount = instAmount;
-            
-            // Generate full schedule
-            updateData.schedule = LoanService.generateSchedule(
-              editLoanDate,
-              installmentsNum,
-              editLoanFrequency,
-              instAmount
-            );
-            
-            // Calculate end date
-            updateData.endDate = LoanService.calculateEndDate(
-              editLoanDate,
-              installmentsNum,
-              editLoanFrequency
-            );
+        // Only recalculate totals and schedule if terms actually changed
+        if (termsChanged) {
+          if (!isNaN(amountNum) && !isNaN(interestNum)) {
+            const total = amountNum * (1 + interestNum / 100);
+            updateData.totalAmount = total;
+            updateData.frequency = editLoanFrequency;
+
+            // AUTO-SYNC BALANCE: If the user changed the amount/interest but the balance is 0 or empty,
+            // we assume they want the balance to match the new Total.
+            if (isNaN(balanceNum) || balanceNum === 0) {
+              updateData.balance = total;
+              updateData.status = "active";
+            }
+
+            if (!isNaN(installmentsNum) && installmentsNum > 0) {
+              const instAmount = total / installmentsNum;
+              updateData.installmentAmount = instAmount;
+              
+              // AUTO-CALCULAR CUOTAS PAGADAS: Si la fecha cambió, recalculamos cuántas cuotas
+              // deberían estar pagadas hasta hoy automáticamente.
+              let effectivePaidCount = initialPaidCount;
+              if (editLoanDate.getTime() !== initialDate.getTime()) {
+                effectivePaidCount = LoanService.calculatePaidFromDate(
+                  editLoanDate, 
+                  installmentsNum, 
+                  editLoanFrequency, 
+                  editIncludeSundays
+                );
+              }
+
+              // Generate full schedule - Using the calculated paid count
+              updateData.schedule = LoanService.generateSchedule(
+                editLoanDate,
+                installmentsNum,
+                editLoanFrequency,
+                instAmount,
+                effectivePaidCount,
+                editIncludeSundays
+              );
+              
+              // Calculate end date
+              updateData.endDate = LoanService.calculateEndDate(
+                editLoanDate,
+                installmentsNum,
+                editLoanFrequency
+              );
+            }
           }
         }
 
-        await setDoc(doc(db, "loans", loanId), updateData, { merge: true });
+        await db.collection("loans").doc(loanId).set(sanitizeData(updateData), { merge: true });
       }
 
       showAlert({ title: "¡Listo!", message: "Datos actualizados y sincronizados correctamente.", type: "success" });
@@ -660,7 +796,8 @@ export const ClientsScreen = ({ navigation, route }: any) => {
   };
 
   const handleViewDisbursementReceipt = async (client: any) => {
-    const loanId = clientActiveLoanIds[client.id];
+    const clientId = String(client.id).trim();
+    const loanId = clientActiveLoanIds[clientId];
     if (!loanId) {
       return showAlert({ 
         title: "Sin Préstamo Activo", 
@@ -687,266 +824,226 @@ export const ClientsScreen = ({ navigation, route }: any) => {
     }
   };
 
-  const renderClientItem = ({ item, index }: { item: any; index: number }) => {
+  const renderClientItem = ({ item, index }: any) => {
     const initial = item.name ? item.name[0].toUpperCase() : "?";
-    const balance = clientBalances[item.id] ?? 0;
+    const clientId = String(item.id).trim();
+    const balance = clientBalances[clientId] ?? 0;
+    const fullAmount = clientTotalAmounts[clientId] ?? 0;
     const hasActiveLoans = balance > 0;
-    const status = clientStatuses[item.id] || "up_to_date";
+    const status = clientStatuses[clientId] || "up_to_date";
 
-    // Semaphore Colors
-    const getStatusColors = () => {
+    const getStatusConfig = () => {
       switch (status) {
         case "overdue":
-          return { bg: "#ef4444", text: "#ef4444", label: "ATRASO" };
+          return { color: colors.danger, label: "ATRASO", icon: Siren };
         case "pending_today":
-          return { bg: "#facc15", text: "#facc15", label: "COBRAR HOY" };
+          return { color: colors.warning, label: "COBRAR HOY", icon: Clock };
+        case "paid_premium":
+          return { color: "#10b981", label: "PAGADO PREMIUM", icon: CheckCircle };
         default:
-          return { bg: hasActiveLoans ? colors.primary : colors.subtext, text: hasActiveLoans ? colors.text : colors.subtext, label: hasActiveLoans ? "AL DÍA" : "SIN DEUDA" };
+          const isFullyPaid = !hasActiveLoans && (clientTotalAmounts[clientId] || 0) > 0;
+          return { 
+            color: hasActiveLoans ? colors.primary : (isFullyPaid ? "#10b981" : colors.subtext), 
+            label: hasActiveLoans ? "AL DÍA" : (isFullyPaid ? "PAGADO TOTAL" : "SIN DEUDA"),
+            icon: hasActiveLoans ? CheckCircle : (isFullyPaid ? CheckCircle : ShieldCheck)
+          };
       }
     };
 
-    const statusColors = getStatusColors();
-
+    const statusConfig = getStatusConfig();
     const isNewClient = item.createdAt && (Date.now() - new Date(item.createdAt).getTime()) / (1000 * 3600 * 24) < 7;
 
-    // Robust date parsing — handles ISO strings, Firestore Timestamps, and plain date strings
-    const parseDateSafe = (raw: any): string => {
+    const parseDateSafe = (raw: any) => {
       if (!raw) return "";
       try {
         let d: Date;
-        if (raw?.toDate) d = raw.toDate();
+        if ((raw ? raw.toDate : undefined)) d = raw.toDate();
         else if (typeof raw === "number") d = new Date(raw);
         else d = new Date(raw);
-
         if (isNaN(d.getTime())) return "";
-
         const day = String(d.getDate()).padStart(2, '0');
         const months = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
-        const month = months[d.getMonth()];
-        const year = d.getFullYear();
-
-        return `${day} ${month}. ${year}`;
-      } catch {
-        return "";
-      }
+        return `${day} ${months[d.getMonth()]}. ${d.getFullYear()}`;
+      } catch { return ""; }
     };
 
-    const loanStartRaw = clientLoanDates[item.id];
+
+    const loanStartRaw = clientLoanDates[clientId];
     const displayDate = parseDateSafe(loanStartRaw) || parseDateSafe(item.createdAt) || item.date || "";
 
-    const handleWhatsApp = () => {
-      if (item.phone) {
-        let phone = item.phone.replace(/[^0-9]/g, "");
-        
-        if (phone.length < 8) {
-          return showAlert({ 
-            title: "Número No Válido", 
-            message: `El número "${phone}" es muy corto para WhatsApp. Asegúrate de incluir el código de país (Ej: 51 para Perú).`, 
-            type: "warning" 
-          });
-        }
-
-        // Si empieza con 9 y tiene 9 dígitos, probablemente falta el código de país
-        if (phone.length === 9 && phone.startsWith("9")) {
-          return showAlert({
-            title: "Falta Código de País",
-            message: "El número parece ser de Perú pero le falta el 51 al inicio. Por favor edita el cliente y agrégalo.",
-            type: "warning"
-          });
-        }
-
-        Linking.openURL(`whatsapp://send?phone=${phone}`).catch(() =>
-          showAlert({ title: "Error", message: "No se encontró WhatsApp instalado", type: "error" })
-        );
-      } else {
-        showAlert({ title: "Sin número", message: "Este cliente no tiene teléfono registrado", type: "info" });
-      }
-    };
+    const stars = clientReputations[clientId] || 3;
 
     return (
       <Animated.View 
-        entering={FadeInDown.delay(index * 50).duration(400)}
+        entering={FadeInDown.delay(index * 50).duration(500)} 
         layout={LinearTransition.springify()}
-        style={[styles.clientCard, status !== "up_to_date" && { borderColor: statusColors.bg + "40", borderWidth: 2 }]}
       >
-        {/* Row 1: Avatar + Info + Balance (Fija sin solapamiento) */}
-        <View style={styles.cardHeader}>
-          {/* Avatar */}
-          <View style={[styles.avatarBox, { backgroundColor: statusColors.bg + "15", overflow: "hidden" }]}>
-            {item.photoURL ? (
-              <Image source={{ uri: item.photoURL }} style={{ width: "100%", height: "100%" }} />
-            ) : (
-              <Text style={[styles.avatarText, { color: statusColors.bg }]}>{initial}</Text>
-            )}
-          </View>
-          
-          {/* Centro: nombre + meta. Ocupa todo el espacio disponible */}
-          <View style={styles.clientMeta}>
-            {/* Nombre truncado + badge NUEVO en misma fila */}
-            <View style={styles.nameRow}>
-              <Text style={styles.clientName} numberOfLines={1} ellipsizeMode="tail">
-                {item.name}
-              </Text>
-              {isNewClient && (
-                <View style={styles.newBadge}>
-                  <Text style={styles.newBadgeText}>NUEVO</Text>
+        <TouchableOpacity 
+          style={[styles.card, { borderColor: statusConfig.color + "40" }]}
+          onPress={() => openActionSheet(item)}
+          activeOpacity={0.7}
+        >
+          {/* TOP SECTION: Avatar + Name + Balance */}
+          <View style={styles.cardHeader}>
+            <View style={[styles.avatarBox, { backgroundColor: statusConfig.color + "15", borderColor: statusConfig.color + "30" }]}>
+              {item.photoURL ? (
+                <Image source={{ uri: item.photoURL }} style={styles.avatarImage} />
+              ) : (
+                <Text style={[styles.avatarText, { color: statusConfig.color }]}>{initial}</Text>
+              )}
+              {status === "overdue" && (
+                <View style={styles.overdueBadge}>
+                  <Siren size={8} color="white" />
                 </View>
               )}
             </View>
-
-            {/* Meta: teléfono + fecha */}
-            <View style={styles.subMeta}>
-              <View style={styles.metaItem}>
-                <Phone size={11} color={colors.subtext} />
-                <Text style={styles.metaText} numberOfLines={1}>
-                  {item.phone || "Sin teléfono"}
-                </Text>
+ 
+            <View style={styles.mainContent}>
+              <View style={styles.topRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.clientName} numberOfLines={1}>{item.name}</Text>
+                  <View style={styles.starsRow}>
+                    {[1, 2, 3, 4, 5].map((s) => (
+                      <Star key={s} size={10} color={s <= stars ? "#f59e0b" : colors.border + "30"} fill={s <= stars ? "#f59e0b" : "transparent"} />
+                    ))}
+                  </View>
+                </View>
+                <View style={styles.amountBox}>
+                  {fullAmount > 0 ? (
+                    <Text style={styles.amountValue}>
+                      {localization.currency}{fullAmount.toFixed(2)}
+                    </Text>
+                  ) : (
+                    <Text style={styles.amountValue}>
+                      {localization.currency}{balance.toFixed(2)}
+                    </Text>
+                  )}
+                  {fullAmount > 0 && balance > 0 && (
+                    <Text style={styles.restanteLabel}>RESTANTE {localization.currency}{balance.toFixed(2)}</Text>
+                  )}
+                  {fullAmount > 0 && balance <= 0 && (
+                    <Text style={[styles.restanteLabel, { color: "#10b981", fontWeight: "900" }]}>✓ CRÉDITO LIQUIDADO</Text>
+                  )}
+                  <Text style={styles.dateLabel}>{formatShortDate(displayDate)}</Text>
+                </View>
               </View>
-              <View style={styles.metaItem}>
-                <Calendar size={11} color={colors.subtext} />
-                <Text style={styles.metaText} numberOfLines={1}>{displayDate}</Text>
+
+              <View style={[styles.metaRow, { flexDirection: 'row', gap: 6, flexWrap: 'wrap', marginTop: 8 }]}>
+                <PremiumLabel 
+                  text={statusConfig.label}
+                  color={statusConfig.color}
+                />
+                <PremiumLabel 
+                  text={item.dni || "S/D"} 
+                  icon={ShieldCheck} 
+                  color={colors.subtext}
+                />
+                <PremiumLabel 
+                  text={item.phone || "S/T"} 
+                  icon={Phone}
+                  color={colors.primary}
+                />
               </View>
             </View>
           </View>
-
-          {/* Derecha: monto + etiqueta. Fijo, no crece */}
-          <View style={styles.balanceContainer}>
-            <Text style={[styles.balanceText, { color: hasActiveLoans ? colors.text : colors.subtext }]} numberOfLines={1}>
-              {localization.currency} {balance.toFixed(2)}
-            </Text>
-            <View style={[styles.debtBadge, { backgroundColor: statusColors.bg + "20", borderColor: statusColors.bg }]}>
-              <Text style={[styles.debtBadgeText, { color: statusColors.bg }]}>
-                {statusColors.label}
-              </Text>
+ 
+          {/* MIDDLE SECTION: Address */}
+          {item.address && (
+            <View style={styles.addressContainer}>
+              <MapPin size={10} color={colors.subtext} />
+              <Text style={styles.addressText} numberOfLines={1}>{item.address}</Text>
             </View>
-          </View>
-        </View>
+          )}
 
-        {/* Row 2: Acciones */}
-        <View style={styles.cardActions}>
-          <TouchableOpacity
-            style={[
-              styles.pendienteButton,
-              {
-                backgroundColor: statusColors.bg + "18",
-                borderColor: statusColors.bg,
-              },
-            ]}
-            onPress={() => navigation.navigate("Loans", { clientId: item.id, clientName: item.name })}
-          >
-            <Text style={[styles.pendienteText, { color: statusColors.bg }]}>
-              {status === "overdue" ? "VER MORA" : status === "pending_today" ? "COBRAR AHORA" : hasActiveLoans ? "VER PRÉSTAMO" : "SIN DEUDA"}
-            </Text>
-          </TouchableOpacity>
-          <View style={styles.actionIcons}>
-            <TouchableOpacity
-              style={styles.iconButton}
-              onPress={() => {
-                const loanId = clientActiveLoanIds[item.id];
+          {/* BOTTOM SECTION: Actions */}
+          <View style={styles.cardFooter}>
+            <View style={styles.footerActions}>
+              <TouchableOpacity style={styles.miniActionBtn} onPress={() => {
+                const loanId = clientActiveLoanIds[clientId];
                 if (loanId) {
                   navigation.navigate("LoanCalendar", { loanId });
                 } else {
-                  showAlert({ title: "Sin Préstamo Activo", message: "Este cliente no tiene préstamos activos para ver el calendario.", type: "info" });
+                  showAlert({ title: "Sin préstamo", message: "Este cliente no tiene un préstamo activo para ver el calendario.", type: "info" });
                 }
-              }}
-            >
-              <Calendar size={18} color={colors.primary} />
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.iconButton}
-              onPress={handleWhatsApp}
-            >
-              <MessageCircle size={18} color={colors.accent} />
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.iconButton}
-              onPress={() => handleViewDisbursementReceipt(item)}
-            >
-              <FileText size={18} color={colors.primary} />
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.iconButton}
+              }}>
+                <CalendarRange size={16} color={colors.primary} />
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.miniActionBtn} onPress={() => {
+                if (item.phone) Linking.openURL(`tel:${item.phone.replace(/[^0-9]/g, "")}`);
+              }}>
+                <PhoneCall size={16} color={colors.accent} />
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.miniActionBtn} onPress={() => {
+                if (item.phone) {
+                  const { normalizePhoneForWhatsApp } = require("../utils/phoneUtils");
+                  const cleanPhone = normalizePhoneForWhatsApp(item.phone);
+                  const msg = `Hola ${item.name}, te escribo de PrestaHD Pro.`;
+                  Linking.openURL(`whatsapp://send?phone=${cleanPhone}&text=${encodeURIComponent(msg)}`).catch(() => {
+                    Linking.openURL(`https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`);
+                  });
+                }
+              }}>
+                <MessageCircle size={16} color="#4ade80" />
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.miniActionBtn} onPress={() => handleViewDisbursementReceipt(item)}>
+                <FileText size={16} color={colors.secondary} />
+              </TouchableOpacity>
+            </View>
+ 
+            <TouchableOpacity 
+              style={[styles.manageBtn, { backgroundColor: statusConfig.color + "15", borderColor: statusConfig.color }]}
               onPress={() => openActionSheet(item)}
             >
-              <MoreVertical size={18} color={colors.subtext} />
+              <Text style={[styles.manageBtnText, { color: statusConfig.color }]}>GESTIONAR</Text>
+              <ArrowRight size={12} color={statusConfig.color} />
             </TouchableOpacity>
           </View>
-        </View>
+        </TouchableOpacity>
       </Animated.View>
     );
+
   };
 
   return (
-    <SafeAreaView style={styles.container}>
-      <StatusBar barStyle={theme === "dark" ? "light-content" : "dark-content"} backgroundColor={colors.header} />
+    <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]}>
+      <StatusBar barStyle={theme === "dark" ? "light-content" : "dark-content"} />
 
-      {/* Header */}
-      <View style={styles.header}>
-        <TouchableOpacity onPress={() => navigation.openDrawer()}>
-          <Menu size={24} color={colors.text} />
-        </TouchableOpacity>
-        
-        {isSearching ? (
-          <TextInput
-            style={styles.headerSearchInput}
-            placeholder="Buscar cliente..."
-            placeholderTextColor={colors.placeholder}
-            value={search}
-            onChangeText={setSearch}
-            autoFocus
-          />
-        ) : (
-          <Text style={styles.headerTitle}>Clientes</Text>
-        )}
-
-        <View style={styles.headerIcons}>
-          <TouchableOpacity
-            style={styles.headerIcon}
+      <ScreenHeader 
+        title="Centro de Clientes" 
+        navigation={navigation}
+        rightElement={
+          <TouchableOpacity 
+            style={[styles.headerCircleBtn, isSearching && { backgroundColor: colors.primary + "20" }]} 
             onPress={() => {
               setIsSearching(!isSearching);
               if (isSearching) setSearch("");
             }}
           >
-            {isSearching ? <X size={24} color={colors.text} /> : <Search size={24} color={colors.text} />}
+            {isSearching ? <X size={20} color={colors.primary} /> : <Search size={20} color={colors.text} />}
           </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.headerIcon}
-              onPress={() => {}}
-          >
-            <ShieldCheck size={24} color={colors.text} />
-          </TouchableOpacity>
-        </View>
-      </View>
+        }
+      />
 
-      {/* Tabs */}
-      <View style={styles.tabContainer}>
-        <TouchableOpacity
-          onPress={() => setActiveTab("ACTIVOS")}
-          style={[styles.tab, activeTab === "ACTIVOS" && styles.activeTab]}
-        >
-          <Text
-            style={[
-              styles.tabText,
-              activeTab === "ACTIVOS" && styles.activeTabText,
-            ]}
-          >
-            ACTIVOS
-          </Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          onPress={() => setActiveTab("ANTIGUOS")}
-          style={[styles.tab, activeTab === "ANTIGUOS" && styles.activeTab]}
-        >
-          <Text
-            style={[
-              styles.tabText,
-              activeTab === "ANTIGUOS" && styles.activeTabText,
-            ]}
-          >
-            ANTIGUOS
-          </Text>
-        </TouchableOpacity>
-      </View>
+      {isSearching && (
+        <Animated.View entering={FadeInRight} style={[styles.searchBarContainer, { marginTop: 0, paddingBottom: 15 }]}>
+          <Search size={18} color={colors.primary} style={{ marginLeft: 15 }} />
+          <TextInput
+            style={styles.searchInput}
+            placeholder="Buscar por nombre o DNI..."
+            placeholderTextColor={colors.placeholder}
+            value={search}
+            onChangeText={setSearch}
+            autoFocus
+          />
+          {search.length > 0 && (
+            <TouchableOpacity onPress={() => setSearch("")} style={{ padding: 10 }}>
+              <X size={16} color={colors.subtext} />
+            </TouchableOpacity>
+          )}
+        </Animated.View>
+      )}
+
+      {/* Tabs removed as requested */}
 
       {loading ? (
         <View style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>
@@ -958,37 +1055,57 @@ export const ClientsScreen = ({ navigation, route }: any) => {
           renderItem={renderClientItem}
           keyExtractor={(item) => item.id}
           ListHeaderComponent={
-            <View style={[styles.summaryCard, { backgroundColor: colors.primary }]}>
-              <View>
-                <Text style={styles.summaryLabel}>SALDO TOTAL</Text>
-                <Text style={styles.summaryValue}>{localization.currency} {totalBalance.toFixed(2)}</Text>
-              </View>
-              <View style={styles.activeContainer}>
-                <Text style={styles.summaryLabel}>ACTIVOS</Text>
-                <Text style={styles.activeCount}>{activeClients.length}</Text>
-              </View>
+            <View style={styles.superSummary}>
+              <LinearGradient
+                colors={[colors.primary, "#8b5cf6"]}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                style={styles.superSummaryGradient}
+              >
+                <View style={styles.summaryContent}>
+                  <View style={styles.summaryLeft}>
+                    <Text style={styles.summaryLabel}>SALDO REAL TOTAL</Text>
+                    <Text style={styles.summaryValue}>{localization.currency} {totalFullAmount.toLocaleString()}</Text>
+                    <Text style={styles.summaryRestante}>RESTANTE: {localization.currency} {totalBalance.toLocaleString()}</Text>
+                  </View>
+                  <View style={styles.summaryRight}>
+                    <View style={styles.miniStat}>
+                      <Users size={14} color="rgba(255,255,255,0.8)" />
+                      <Text style={styles.miniStatText}>{activeClients.length} Clientes</Text>
+                    </View>
+                    <View style={styles.miniStat}>
+                      <TrendingUp size={14} color="rgba(255,255,255,0.8)" />
+                      <Text style={styles.miniStatText}>+12% este mes</Text>
+                    </View>
+                  </View>
+                </View>
+              </LinearGradient>
             </View>
           }
           ListEmptyComponent={
-            <View style={{ alignItems: "center", marginTop: 60 }}>
-              <Text style={{ color: colors.subtext, fontSize: 16, fontWeight: "600" }}>
-                {activeTab === "ACTIVOS" ? "No hay clientes con deuda activa" : "No hay clientes sin deuda"}
+            <View style={styles.emptyState}>
+              <Users size={60} color={colors.border} />
+              <Text style={styles.emptyStateTitle}>
+                {search.trim().length > 0 ? "Sin resultados" : (activeTab === "ACTIVOS" ? "Sin clientes activos" : "Sin historial")}
+              </Text>
+              <Text style={styles.emptyStateSub}>
+                {search.trim().length > 0 ? "Prueba con otro nombre o DNI" : "Empieza agregando un cliente nuevo"}
               </Text>
             </View>
           }
           contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator={false}
           removeClippedSubviews={true}
-          maxToRenderPerBatch={10}
-          initialNumToRender={10}
-          windowSize={5}
         />
       )}
+
+
 
 
       {/* Add Client Modal — Compact Redesign */}
       <Modal visible={isModalOpen} animationType="slide" transparent={true}>
         <View style={styles.modalOverlay}>
-          <View style={[styles.modalContent, { minHeight: 0, paddingBottom: 30 }]}>
+          <View style={[styles.modalContent, { minHeight: "75%" }]}>
             <View style={styles.modalHeader}>
               <View style={styles.dragIndicator} />
               <View style={styles.modalHeaderInner}>
@@ -999,40 +1116,29 @@ export const ClientsScreen = ({ navigation, route }: any) => {
               </View>
             </View>
 
-            <View style={styles.compactForm}>
-              <View style={[styles.formRow, { alignItems: "flex-end", marginBottom: -5 }]}>
-                {/* Photo Upload Box */}
-                <View style={{ marginBottom: 20 }}>
-                  <TouchableOpacity 
-                    style={{
-                      width: 50, 
-                      height: 50, 
-                      borderRadius: 25, 
-                      backgroundColor: colors.card,
-                      borderWidth: 1,
-                      borderColor: newPhotoUri ? colors.primary : colors.border,
-                      justifyContent: "center",
-                      alignItems: "center",
-                      overflow: "hidden"
-                    }}
-                    onPress={handleSelectPhoto}
-                  >
-                    {newPhotoUri ? (
-                      <Image source={{ uri: newPhotoUri }} style={{ width: "100%", height: "100%" }} />
-                    ) : (
-                      <Camera size={20} color={colors.subtext} />
-                    )}
-                  </TouchableOpacity>
-                </View>
+            <ScrollView style={styles.modalBody} showsVerticalScrollIndicator={false}>
+              <View style={{ alignItems: "center", marginBottom: 25 }}>
+                <TouchableOpacity onPress={handleSelectPhoto} style={styles.editPhotoContainer}>
+                  {newPhotoUri ? (
+                    <Image source={{ uri: newPhotoUri }} style={styles.editPhotoImage} />
+                  ) : (
+                    <View style={styles.editPhotoPlaceholder}>
+                      <Camera size={30} color={colors.primary} />
+                      <Text style={{ color: colors.primary, fontSize: 10, fontWeight: "800", marginTop: 5 }}>SUBIR FOTO</Text>
+                    </View>
+                  )}
+                </TouchableOpacity>
+              </View>
 
+              <View style={styles.formRow}>
                 <View style={[styles.inputGroup, { flex: 1 }]}>
-                  <Text style={styles.inputLabel}>Nombre</Text>
+                  <Text style={styles.inputLabel}>Nombre Completo</Text>
                   <TextInput
-                    style={styles.compactInput}
+                    style={styles.input}
                     placeholder="Ej: Juan Pérez"
                     placeholderTextColor={colors.placeholder}
-                    value={newName}
-                    onChangeText={setNewName}
+                    value={newClientName}
+                    onChangeText={setNewClientName}
                   />
                 </View>
               </View>
@@ -1041,27 +1147,19 @@ export const ClientsScreen = ({ navigation, route }: any) => {
                 <View style={[styles.inputGroup, { flex: 1 }]}>
                   <Text style={styles.inputLabel}>DNI / Doc.</Text>
                   <TextInput
-                    style={styles.compactInput}
-                    placeholder="Ej: 12345678"
+                    style={styles.input}
+                    placeholder="12345678"
                     placeholderTextColor={colors.placeholder}
                     keyboardType="numeric"
                     value={newDni}
                     onChangeText={setNewDni}
                   />
                 </View>
-
                 <View style={[styles.inputGroup, { flex: 1.5 }]}>
                   <Text style={styles.inputLabel}>Teléfono</Text>
                   <View style={styles.phoneInputRow}>
                     <TouchableOpacity 
-                      style={{
-                        paddingHorizontal: 12,
-                        justifyContent: "center",
-                        alignItems: "center",
-                        borderRightWidth: 1,
-                        borderRightColor: colors.border,
-                        backgroundColor: colors.border + "30"
-                      }}
+                      style={{ paddingHorizontal: 10, justifyContent: 'center', backgroundColor: colors.border + '20' }}
                       onPress={() => {
                         if (!newPhone.startsWith(localization.code)) {
                           setNewPhone(localization.code + " " + newPhone.replace(/[^0-9]/g, ''));
@@ -1071,8 +1169,8 @@ export const ClientsScreen = ({ navigation, route }: any) => {
                       <Text style={{fontSize: 16}}>{localization.flag || "🌎"}</Text>
                     </TouchableOpacity>
                     <TextInput
-                      style={[styles.phoneInput, { flex: 1, marginLeft: 0 }]}
-                      placeholder="987 654..."
+                      style={styles.phoneInput}
+                      placeholder="987 654 321"
                       placeholderTextColor={colors.placeholder}
                       keyboardType="phone-pad"
                       value={newPhone}
@@ -1082,11 +1180,11 @@ export const ClientsScreen = ({ navigation, route }: any) => {
                 </View>
               </View>
 
-              <View style={[styles.inputGroup, { marginBottom: 15, marginTop: -5 }]}>
+              <View style={styles.inputGroup}>
                 <Text style={styles.inputLabel}>Dirección</Text>
                 <TextInput
-                  style={styles.compactInput}
-                  placeholder="Calle, Número..."
+                  style={styles.input}
+                  placeholder="Calle, Número, Distrito..."
                   placeholderTextColor={colors.placeholder}
                   value={newAddress}
                   onChangeText={setNewAddress}
@@ -1099,20 +1197,20 @@ export const ClientsScreen = ({ navigation, route }: any) => {
                 disabled={isSaving}
               >
                 {isSaving ? (
-                  <ActivityIndicator color={colors.text} />
+                  <ActivityIndicator color={colors.background} />
                 ) : (
                   <>
-                    <CheckCircle size={20} color={colors.onPrimary} />
+                    <CheckCircle size={20} color={colors.background} />
                     <Text style={styles.compactSubmitText}>REGISTRAR CLIENTE</Text>
                   </>
                 )}
               </TouchableOpacity>
-            </View>
+            </ScrollView>
           </View>
         </View>
       </Modal>
 
-      {/* ── Action Sheet: Menú de 3 puntos ── */}
+      {/* ── Action Sheet: Premium Bottom Sheet ── */}
       <Modal
         visible={isActionSheetOpen}
         animationType="slide"
@@ -1120,164 +1218,81 @@ export const ClientsScreen = ({ navigation, route }: any) => {
         onRequestClose={() => setIsActionSheetOpen(false)}
       >
         <TouchableOpacity
-          style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.6)" }}
+          style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.75)" }}
           activeOpacity={1}
           onPress={() => setIsActionSheetOpen(false)}
         />
-        <View
-          style={{
-            backgroundColor: colors.card,
-            borderTopLeftRadius: 40,
-            borderTopRightRadius: 40,
-            padding: 24,
-            paddingBottom: 40,
-            borderTopWidth: 1,
-            borderColor: colors.border,
-            position: "absolute",
-            bottom: 0,
-            left: 0,
-            right: 0,
-          }}
+        <Animated.View
+          entering={FadeInDown}
+          style={styles.premiumBottomSheet}
         >
-          {/* Handle */}
-          <View
-            style={{
-              width: 40,
-              height: 5,
-              backgroundColor: colors.border,
-              borderRadius: 3,
-              alignSelf: "center",
-              marginBottom: 20,
-            }}
-          />
+          <View style={styles.sheetHandle} />
 
-          {/* Client name header */}
-          <Text
-            style={{
-              color: colors.text,
-              fontSize: 18,
-              fontWeight: "900",
-              marginBottom: 6,
-            }}
-          >
-            {actionClient?.name}
-          </Text>
-          <Text
-            style={{ color: colors.subtext, fontSize: 13, marginBottom: 24 }}
-          >
-            {actionClient?.phone || "Sin teléfono"}
-          </Text>
+          <View style={styles.sheetHeader}>
+            <View style={styles.sheetAvatarBox}>
+               {(actionClient ? actionClient.photoURL : undefined) ? (
+                 <Image source={{ uri: actionClient.photoURL }} style={styles.sheetAvatar} />
+               ) : (
+                 <Text style={styles.sheetAvatarText}>{(actionClient ? actionClient.name : undefined) ? actionClient.name[0].toUpperCase() : "?"}</Text>
+               )}
+            </View>
+            <View style={styles.sheetHeaderText}>
+              <Text style={styles.sheetClientName}>{(actionClient ? actionClient.name : undefined)}</Text>
+              <Text style={styles.sheetClientPhone}>{(actionClient ? actionClient.phone : undefined) || "Sin teléfono registrado"}</Text>
+            </View>
+          </View>
 
-          {/* Options */}
-          {[
-            {
-              icon: PlusCircle,
-              label: "Nuevo Préstamo",
-              onPress: () => {
+          <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 20 }}>
+            {[
+              { icon: Banknote, label: "Registrar Cobro", sub: "Ir a menú de cuota y pago", color: "#f59e0b", onPress: () => { setIsActionSheetOpen(false); navigation.navigate("Pagos de Hoy", { loanId: clientActiveLoanIds[actionClient?.id] }); } },
+              { icon: PlusCircle, label: "Nuevo Préstamo", sub: "Asignar crédito rápido", color: "#00c288", onPress: () => { setIsActionSheetOpen(false); DeviceEventEmitter.emit("openAddLoan", { client: actionClient }); } },
+              { icon: ClipboardList, label: "Historial Crediticio", sub: "Ver todos sus préstamos", color: "#00e5ff", onPress: () => { setIsActionSheetOpen(false); navigation.navigate("Main", { screen: "Cards" }); } },
+              { icon: Settings, label: "Edición Maestra", sub: "Modificar datos del cliente", color: colors.primary, onPress: () => openEditModal(actionClient) },
+              { icon: PhoneCall, label: "Llamada Directa", sub: "Contactar vía celular", color: "#3b82f6", onPress: () => handleCallClient(actionClient) },
+              { icon: MessageCircle, label: "WhatsApp Chat", sub: "Abrir conversación", color: "#25d366", onPress: () => {
                 setIsActionSheetOpen(false);
-                navigation.navigate("Loans", { openAdd: true, client: actionClient });
-              },
-              color: "#00c288",
-            },
-            {
-              icon: ClipboardList,
-              label: "Ver Préstamos",
-              onPress: () => { setIsActionSheetOpen(false); navigation.navigate("Loans"); },
-              color: "#00e5ff",
-            },
-            {
-              icon: Settings,
-              label: "EDICIÓN MAESTRA",
-              onPress: () => openEditModal(actionClient),
-              color: colors.primary,
-              isMaster: true,
-            },
-            {
-              icon: Pencil,
-              label: "Editar Cliente",
-              onPress: () => openEditModal(actionClient),
-              color: "#8b949e",
-            },
-            {
-              icon: PhoneCall,
-              label: "Llamar",
-              onPress: () => handleCallClient(actionClient),
-              color: "#3b82f6",
-            },
-            {
-              icon: MessageCircle,
-              label: "Enviar WhatsApp",
-              onPress: () => {
-                setIsActionSheetOpen(false);
-                if (actionClient?.phone) {
+                if ((actionClient ? actionClient.phone : undefined)) {
                   const phone = actionClient.phone.replace(/[^0-9]/g, "");
-                  Linking.openURL(`whatsapp://send?phone=${phone}`).catch(() =>
-                    showAlert({ title: "Error", message: "No se encontró WhatsApp", type: "error" })
-                  );
-                } else {
-                  showAlert({ title: "Sin número", message: "Este cliente no tiene teléfono", type: "warning" });
+                  const { normalizePhoneForWhatsApp } = require("../utils/phoneUtils");
+                  const cleanPhone = normalizePhoneForWhatsApp(phone);
+                  Linking.openURL(`whatsapp://send?phone=${cleanPhone}`);
                 }
-              },
-              color: "#25d366",
-            },
-            {
-              icon: Trash2,
-              label: "Eliminar Cliente",
-              onPress: () => handleDeleteClient(actionClient),
-              color: "#ef4444",
-              danger: true,
-            },
-          ].map((option, index, array) => (
-            <TouchableOpacity
-              key={index}
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                paddingVertical: 18,
-                borderBottomWidth: index < array.length - 1 ? 1 : 0,
-                borderBottomColor: colors.border,
-              }}
-              onPress={option.onPress}
-            >
-              <View style={{ 
-                width: 40, 
-                height: 40, 
-                borderRadius: 12, 
-                backgroundColor: option.color + "15", 
-                justifyContent: "center", 
-                alignItems: "center",
-                marginRight: 16
-              }}>
-                <option.icon size={20} color={option.color} />
-              </View>
-              <Text style={{ 
-                color: option.danger ? "#ef4444" : (option.isMaster ? colors.primary : colors.text), 
-                fontSize: 16, 
-                fontWeight: option.isMaster ? "900" : "700" 
-              }}>
-                {option.label}
-              </Text>
-            </TouchableOpacity>
-          ))}
+              }},
+              { icon: Trash2, label: "Eliminar Préstamo", sub: "Borrar préstamo vigente", color: "#f87171", onPress: () => {
+                setIsActionSheetOpen(false);
+                const loanId = clientActiveLoanIds[actionClient?.id];
+                if (loanId) {
+                  handleDeleteLoan(loanId, actionClient?.name);
+                } else {
+                  showAlert({ title: "Sin préstamo", message: "Este cliente no tiene un préstamo activo para eliminar.", type: "info" });
+                }
+              }},
+              { icon: Trash2, label: "Eliminar Registro", sub: "Borrar permanentemente", color: "#ef4444", danger: true, onPress: () => handleDeleteClient(actionClient) },
+            ].map((option, index) => (
+              <TouchableOpacity
+                key={index}
+                style={styles.sheetOption}
+                onPress={option.onPress}
+              >
+                <View style={[styles.sheetOptionIcon, { backgroundColor: option.color + "15" }]}>
+                  <option.icon size={22} color={option.color} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.sheetOptionLabel, option.danger && { color: "#ef4444" }]}>{option.label}</Text>
+                  <Text style={styles.sheetOptionSub}>{option.sub}</Text>
+                </View>
+                <ArrowRight size={16} color={colors.border} />
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
 
           <TouchableOpacity
-            style={{
-              marginTop: 20,
-              height: 60,
-              borderRadius: 20,
-              backgroundColor: colors.border + "40",
-              justifyContent: "center",
-              alignItems: "center",
-              borderWidth: 1,
-              borderColor: colors.border,
-            }}
+            style={styles.sheetCancelBtn}
             onPress={() => setIsActionSheetOpen(false)}
           >
-            <Text style={{ color: colors.danger, fontSize: 16, fontWeight: "800" }}>
-              Cancelar
-            </Text>
+            <Text style={styles.sheetCancelText}>Cerrar Menú</Text>
           </TouchableOpacity>
-        </View>
+        </Animated.View>
       </Modal>
 
       {/* ── Edit Client Modal ── */}
@@ -1287,7 +1302,7 @@ export const ClientsScreen = ({ navigation, route }: any) => {
             <View style={styles.modalHeader}>
               <View style={styles.dragIndicator} />
               <View style={styles.modalHeaderInner}>
-                <Text style={styles.modalTitle}>Editar Cliente</Text>
+                <Text style={styles.modalTitle}>Edición Maestra</Text>
                 <TouchableOpacity onPress={() => setIsEditModalOpen(false)} style={styles.closeBtn}>
                   <X size={20} color={colors.text} />
                 </TouchableOpacity>
@@ -1427,7 +1442,7 @@ export const ClientsScreen = ({ navigation, route }: any) => {
                         placeholderTextColor={colors.placeholder}
                         keyboardType="numeric"
                         value={editLoanAmount}
-                        onChangeText={setEditLoanAmount}
+                        onChangeText={handleAmountChange}
                       />
                     </View>
                     <View style={[styles.inputGroup, { flex: 1 }]}>
@@ -1438,7 +1453,7 @@ export const ClientsScreen = ({ navigation, route }: any) => {
                         placeholderTextColor={colors.placeholder}
                         keyboardType="numeric"
                         value={editLoanInterest}
-                        onChangeText={setEditLoanInterest}
+                        onChangeText={handleInterestChange}
                       />
                     </View>
                   </View>
@@ -1496,7 +1511,7 @@ export const ClientsScreen = ({ navigation, route }: any) => {
                       />
                     </View>
                     <View style={[styles.inputGroup, { flex: 1 }]}>
-                      <Text style={styles.inputLabel}>Saldo Pendiente ({localization.currency})</Text>
+                      <Text style={styles.inputLabel}>Saldo Total por Cobrar ({localization.currency})</Text>
                       <TextInput
                         style={[styles.input, { color: colors.warning, fontWeight: "800" }]}
                         placeholder="0.00"
@@ -1508,6 +1523,34 @@ export const ClientsScreen = ({ navigation, route }: any) => {
                     </View>
                   </View>
 
+
+                  {/* PREVIEW CARD */}
+                  {editLoanAmount !== "" && (
+                    <View style={{
+                      backgroundColor: colors.primary + "10",
+                      padding: 16,
+                      borderRadius: 20,
+                      borderWidth: 1,
+                      borderColor: colors.primary + "30",
+                      marginBottom: 20,
+                      marginTop: 10
+                    }}>
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <View>
+                          <Text style={{ fontSize: 11, color: colors.primary, fontWeight: '900', letterSpacing: 1 }}>TOTAL A COBRAR</Text>
+                          <Text style={{ fontSize: 24, fontWeight: '900', color: colors.primary }}>
+                            {localization.currency} {(parseFloat(editLoanAmount) * (1 + (parseFloat(editLoanInterest) || 20) / 100)).toFixed(2)}
+                          </Text>
+                        </View>
+                        <View style={{ alignItems: 'flex-end' }}>
+                          <Text style={{ fontSize: 11, color: colors.subtext, fontWeight: '700' }}>CUOTA ({editLoanFrequency.toUpperCase()})</Text>
+                          <Text style={{ fontSize: 16, fontWeight: '800', color: colors.text }}>
+                            {localization.currency} {((parseFloat(editLoanAmount) * (1 + (parseFloat(editLoanInterest) || 20) / 100)) / (parseInt(editLoanInstallments) || 1)).toFixed(2)}
+                          </Text>
+                        </View>
+                      </View>
+                    </View>
+                  )}
 
                   <Text style={{ color: colors.subtext, fontSize: 11, marginTop: -5, marginBottom: 15 }}>
                     ⚠️ Editar estos valores recalculará el total y el cronograma del préstamo.
@@ -1565,433 +1608,447 @@ export const ClientsScreen = ({ navigation, route }: any) => {
           </View>
         </View>
       </Modal>
+
+      {isFlying && (
+        <ClientFlyAnimation onFinish={() => setIsFlying(false)} color={colors.primary} />
+      )}
     </SafeAreaView>
   );
 };
 
 const getStyles = (colors: any) => StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
-  guideOverlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.85)", justifyContent: "center", alignItems: "center", padding: 20 },
-  guideCard: { backgroundColor: colors.card, width: "100%", padding: 30, borderRadius: 32, alignItems: "center", borderWidth: 1, borderColor: colors.primary + "30" },
-  guideIconBox: { width: 64, height: 64, borderRadius: 20, backgroundColor: colors.primary + "15", justifyContent: "center", alignItems: "center", marginBottom: 20 },
-  guideTitle: { color: colors.text, fontSize: 24, fontWeight: "900", marginBottom: 15, textAlign: "center", letterSpacing: -0.5 },
-  guideText: { color: colors.subtext, fontSize: 16, textAlign: "center", lineHeight: 24, marginBottom: 30, fontWeight: "500" },
-  guideDots: { flexDirection: "row", gap: 8, marginBottom: 30 },
-  guideDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: colors.border },
-  guideDotActive: { width: 24, backgroundColor: colors.primary },
-  guideButton: { flexDirection: "row", backgroundColor: colors.primary, width: "100%", height: 56, borderRadius: 18, justifyContent: "center", alignItems: "center" },
-  guideButtonText: { color: colors.background, fontSize: 18, fontWeight: "900" },
-  header: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    paddingHorizontal: 20,
-    paddingTop: Platform.OS === "android" ? (StatusBar.currentHeight || 0) + 15 : 20,
+  // Header Styles
+  glassHeader: {
+    paddingTop: Platform.OS === "android" ? (StatusBar.currentHeight || 0) + 12 : 20,
     paddingBottom: 20,
-    backgroundColor: colors.background,
-  },
-  headerTitle: {
-    fontSize: 24,
-    fontWeight: "900",
-    color: colors.text,
-    letterSpacing: -1,
-  },
-  headerIcons: { flexDirection: "row", gap: 15 },
-  headerIcon: { padding: 4 },
-  headerSearchInput: { flex: 1, color: colors.text, fontSize: 18, fontWeight: "700", marginHorizontal: 15, paddingVertical: 5 },
-  tabContainer: {
-    flexDirection: "row",
-    backgroundColor: colors.background,
+    paddingHorizontal: 16,
+    zIndex: 100,
+    backgroundColor: colors.header,
     borderBottomWidth: 1,
-    borderBottomColor: colors.border,
+    borderBottomColor: colors.separator,
   },
-  tab: {
-    flex: 1,
-    paddingVertical: 15,
-    alignItems: "center",
-    borderBottomWidth: 3,
-    borderBottomColor: "transparent",
+  headerTop: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 16 },
+  headerCircleBtn: { 
+    width: 44, 
+    height: 44, 
+    borderRadius: 14, 
+    backgroundColor: colors.primaryDim, 
+    justifyContent: "center", 
+    alignItems: "center", 
+    borderWidth: 1, 
+    borderColor: colors.borderGlow 
   },
-  activeTab: { borderBottomColor: colors.primary },
-  tabText: {
-    fontSize: 13,
-    fontWeight: "800",
-    color: colors.subtext,
-    letterSpacing: 1,
-  },
-  activeTabText: { color: colors.primary },
-  scrollContent: { paddingHorizontal: 20, paddingBottom: 120, paddingTop: 20 },
-  summaryCard: {
-    backgroundColor: colors.card,
-    borderRadius: 28,
-    padding: 25,
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "flex-end",
-    marginBottom: 25,
-    borderWidth: 1,
+  headerTitleBox: { alignItems: "center" },
+  headerMainTitle: { color: colors.text, fontSize: 20, fontWeight: "900", letterSpacing: -0.5 },
+  headerSubTitle: { color: colors.subtext, fontSize: 11, fontWeight: "800", letterSpacing: 0.5 },
+  
+  searchBarContainer: { 
+    flexDirection: "row", 
+    alignItems: "center", 
+    backgroundColor: colors.cardElevated, 
+    height: 52, 
+    borderRadius: 18, 
+    borderWidth: 1, 
     borderColor: colors.border,
+    paddingHorizontal: 16,
+    shadowColor: colors.shadow,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.1,
+    shadowRadius: 8,
+    elevation: 4,
   },
-  compactForm: { gap: 15 },
-  formRow: { flexDirection: "row", gap: 15, alignItems: "center" },
-  compactInput: {
-    backgroundColor: colors.card,
-    borderRadius: 12,
-    height: 48,
-    paddingHorizontal: 15,
-    color: colors.text,
-    fontSize: 14,
-    borderWidth: 1,
+  searchInput: { flex: 1, color: colors.text, fontSize: 15, fontWeight: "700", marginLeft: 12 },
+  
+  // Tab Styles
+  modernTabContainer: { paddingHorizontal: 16, marginVertical: 16 },
+  modernTabWrapper: { 
+    flexDirection: "row", 
+    backgroundColor: colors.card, 
+    borderRadius: 20, 
+    padding: 4, 
+    borderWidth: 1, 
     borderColor: colors.border,
-  },
-  phoneInputRow: {
-    flexDirection: "row",
-    backgroundColor: colors.card,
-    borderRadius: 12,
-    height: 48,
-    borderWidth: 1,
-    borderColor: colors.border,
-    overflow: "hidden",
-  },
-  areaCodeInput: {
-    width: 50,
-    height: "100%",
-    textAlign: "center",
-    color: colors.primary,
-    fontSize: 14,
-    fontWeight: "700",
-    borderRightWidth: 1,
-    borderRightColor: colors.border,
-  },
-  phoneInput: {
-    flex: 1,
-    height: "100%",
-    paddingHorizontal: 10,
-    color: colors.text,
-    fontSize: 14,
-  },
-  compactLocationBtn: {
-    height: 48,
-    borderRadius: 12,
-    backgroundColor: colors.card,
-    borderWidth: 1,
-    borderColor: "#00c28850",
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  compactSubmitBtn: {
-    flexDirection: "row",
-    backgroundColor: colors.primary,
-    height: 56,
-    borderRadius: 16,
-    justifyContent: "center",
-    alignItems: "center",
-    marginTop: 10,
-    gap: 10,
-  },
-  compactSubmitText: {
-    color: colors.background,
-    fontSize: 15,
-    fontWeight: "900",
-    letterSpacing: 0.5,
-  },
-  summaryLabel: {
-    fontSize: 11,
-    fontWeight: "900",
-    color: colors.primary,
-    letterSpacing: 1,
-    marginBottom: 8,
-  },
-  summaryValue: {
-    fontSize: 28,
-    fontWeight: "900",
-    color: colors.text,
-    letterSpacing: -1,
-  },
-  activeContainer: { alignItems: "center" },
-  activeCount: {
-    fontSize: 32,
-    fontWeight: "900",
-    color: colors.primary,
-    letterSpacing: -1,
-  },
-  clientCard: {
-    backgroundColor: colors.card,
-    borderRadius: 20,
-    padding: 16,
-    paddingBottom: 14,
-    marginBottom: 12,
-    borderWidth: 1,
-    borderColor: colors.border,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.06,
-    shadowRadius: 6,
-    elevation: 2,
-  },
-  cardHeader: { flexDirection: "row", alignItems: "center", marginBottom: 14 },
-  avatarBox: {
-    width: 48,
-    height: 48,
-    borderRadius: 14,
-    justifyContent: "center",
-    alignItems: "center",
-    flexShrink: 0,
-  },
-  avatarText: { fontSize: 20, fontWeight: "900", color: colors.primary },
-  clientMeta: { flex: 1, marginLeft: 12, minWidth: 0 },
-  nameRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    marginBottom: 5,
-    flexWrap: "nowrap",
-  },
-  clientName: {
-    fontSize: 15,
-    fontWeight: "800",
-    color: colors.text,
-    flexShrink: 1,
-    flexGrow: 0,
-  },
-  newBadge: {
-    backgroundColor: colors.primary + "18",
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: colors.primary + "40",
-    flexShrink: 0,
-  },
-  newBadgeText: { color: colors.primary, fontSize: 9, fontWeight: "900", letterSpacing: 0.5 },
-  subMeta: { flexDirection: "row", gap: 10, flexWrap: "wrap" },
-  metaItem: { flexDirection: "row", alignItems: "center", gap: 4 },
-  metaText: { fontSize: 11, fontWeight: "600", color: colors.subtext },
-  balanceContainer: { alignItems: "flex-end", flexShrink: 0, marginLeft: 10 },
-  balanceText: { fontSize: 15, fontWeight: "900", color: colors.text, textAlign: "right" },
-  debtBadge: {
-    marginTop: 5,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 8,
-    borderWidth: 1,
-    alignSelf: "flex-end",
-  },
-  debtBadgeText: { fontSize: 9, fontWeight: "900", letterSpacing: 0.5 },
-  // legacy kept for compatibility
-  gestionText: { fontSize: 9, fontWeight: "800", color: colors.primary, marginTop: 4, letterSpacing: 0.5 },
-  progressContainer: { marginVertical: 15 },
-  progressBar: { height: 6, backgroundColor: colors.background, borderRadius: 3, overflow: "hidden" },
-  progressFill: { height: "100%", backgroundColor: colors.warning, borderRadius: 3 },
-  cardActions: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    borderTopWidth: 1,
-    borderTopColor: colors.border,
-    paddingTop: 12,
-  },
-  pendienteButton: {
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 12,
-    borderWidth: 1,
-  },
-  pendienteText: { fontSize: 11, fontWeight: "900" },
-  actionIcons: { flexDirection: "row", gap: 8 },
-  iconButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 11,
-    backgroundColor: colors.background,
-    borderWidth: 1,
-    borderColor: colors.border,
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  fab: {
-    position: "absolute",
-    bottom: 30,
-    right: 20,
-    backgroundColor: colors.primary,
-    width: 65,
-    height: 65,
-    borderRadius: 22,
-    justifyContent: "center",
-    alignItems: "center",
-    shadowColor: colors.primary,
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.4,
-    shadowRadius: 15,
-    elevation: 10,
-  },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: "rgba(0,0,0,0.8)",
-    justifyContent: "flex-end",
-  },
-  modalContent: {
-    backgroundColor: colors.background,
-    borderTopLeftRadius: 40,
-    borderTopRightRadius: 40,
-    minHeight: "70%",
-    padding: 24,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderBottomWidth: 0,
-  },
-  dragIndicator: {
-    width: 40,
-    height: 5,
-    backgroundColor: colors.border,
-    borderRadius: 5,
-    alignSelf: "center",
-    marginTop: -10,
-    marginBottom: 15,
-  },
-  modalHeaderInner: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-  },
-  closeBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: colors.border,
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  modalHeader: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: 25,
-  },
-  modalTitle: { color: colors.text, fontSize: 24, fontWeight: "900", letterSpacing: -1 },
-  modalBody: { flex: 1 },
-  inputGroup: { marginBottom: 16 },
-  inputLabel: {
-    color: colors.subtext,
-    fontSize: 13,
-    fontWeight: "800",
-    marginBottom: 8,
-    marginLeft: 4,
-  },
-  input: {
-    backgroundColor: colors.card,
-    borderRadius: 16,
     height: 52,
-    paddingHorizontal: 15,
-    color: colors.text,
-    fontSize: 15,
+  },
+  modernTab: { flex: 1, justifyContent: "center", alignItems: "center", borderRadius: 16 },
+  modernTabActive: { backgroundColor: colors.primary, shadowColor: colors.primary, shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.3, shadowRadius: 8, elevation: 4 },
+  modernTabText: { color: colors.subtext, fontSize: 13, fontWeight: "900" },
+  modernTabTextActive: { color: colors.onPrimary },
+
+  // Summary Styles
+  superSummary: { 
+    marginHorizontal: 4, 
+    marginBottom: 12, 
+    borderRadius: 24, 
+    overflow: "hidden", 
+    elevation: 10, 
+    shadowColor: colors.primary, 
+    shadowOffset: { width: 0, height: 10 }, 
+    shadowOpacity: 0.4, 
+    shadowRadius: 15 
+  },
+  superSummaryGradient: { padding: 16 },
+  summaryContent: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
+  summaryLabel: { color: "rgba(255,255,255,0.7)", fontSize: 8, fontWeight: "900", letterSpacing: 1.2 },
+  summaryValue: { color: "white", fontSize: 22, fontWeight: "900", letterSpacing: -1.0, marginTop: 1 },
+  summaryRestante: { color: "rgba(255,255,255,0.8)", fontSize: 9, fontWeight: "800", marginTop: 1 },
+  summaryRight: { alignItems: "flex-end", gap: 6 },
+  miniStat: { 
+    flexDirection: "row", 
+    alignItems: "center", 
+    gap: 6, 
+    backgroundColor: "rgba(255,255,255,0.15)", 
+    paddingHorizontal: 10, 
+    paddingVertical: 6, 
+    borderRadius: 10,
     borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.2)"
+  },
+  miniStatText: { color: "white", fontSize: 11, fontWeight: "800" },
+
+  // Unified Card Styles
+  card: { 
+    backgroundColor: colors.card, 
+    marginHorizontal: 4, 
+    marginBottom: 12, 
+    padding: 16, 
+    borderRadius: 24, 
+    borderWidth: 1, 
     borderColor: colors.border,
+    shadowColor: colors.shadow,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.08,
+    shadowRadius: 10,
+    elevation: 3,
+  },
+  cardHeader: { flexDirection: "row", alignItems: "flex-start", gap: 14 },
+  avatarBox: { 
+    width: 52, 
+    height: 52, 
+    borderRadius: 16, 
+    backgroundColor: colors.cardElevated, 
+    justifyContent: "center", 
+    alignItems: "center", 
+    borderWidth: 1.5, 
+    borderColor: colors.borderGlow 
+  },
+  avatarImage: { width: "100%", height: "100%", borderRadius: 15 },
+  avatarText: { fontSize: 26, fontWeight: "900", color: colors.primary },
+  overdueBadge: { 
+    position: "absolute", 
+    top: -4, 
+    right: -4, 
+    backgroundColor: colors.danger, 
+    width: 18, 
+    height: 18, 
+    borderRadius: 9, 
+    justifyContent: "center", 
+    alignItems: "center", 
+    borderWidth: 2, 
+    borderColor: colors.card 
+  },
+  
+  mainContent: { flex: 1 },
+  topRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 4 },
+  clientName: { fontSize: 22, fontWeight: "900", color: colors.text, letterSpacing: -0.5 },
+  starsRow: { flexDirection: "row", gap: 4 },
+  
+  amountBox: { alignItems: "flex-end" },
+  amountValue: { fontSize: 24, fontWeight: "900", color: colors.text, letterSpacing: -0.8 },
+  fullAmountLabel: { fontSize: 9, fontWeight: "900", color: colors.primary, marginBottom: 2 },
+  restanteLabel: { fontSize: 10, fontWeight: "800", color: colors.subtext, marginTop: 1, letterSpacing: 0.2 },
+  dateLabel: { fontSize: 11, fontWeight: "700", color: colors.subtext, marginTop: 4 },
+
+  metaRow: { flexDirection: 'row', gap: 6, flexWrap: 'wrap', marginTop: 8 },
+  compactPill: { },
+  
+  addressContainer: { 
+    flexDirection: "row", 
+    alignItems: "center", 
+    gap: 6, 
+    marginTop: 12, 
+    padding: 10, 
+    backgroundColor: colors.background, 
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.border + "40"
+  },
+  addressText: { fontSize: 11, color: colors.subtext, fontWeight: "700", flex: 1 },
+
+  cardFooter: { 
+    flexDirection: "row", 
+    justifyContent: "space-between", 
+    alignItems: "center", 
+    borderTopWidth: 1, 
+    borderTopColor: colors.separator, 
+    paddingTop: 14, 
+    marginTop: 14 
+  },
+  footerActions: { flexDirection: "row", gap: 10 },
+  miniActionBtn: { 
+    width: 38, 
+    height: 38, 
+    borderRadius: 12, 
+    backgroundColor: colors.cardElevated, 
+    justifyContent: "center", 
+    alignItems: "center", 
+    borderWidth: 1, 
+    borderColor: colors.border 
+  },
+  
+  manageBtn: { 
+    flexDirection: "row", 
+    alignItems: "center", 
+    gap: 8, 
+    paddingHorizontal: 12, 
+    paddingVertical: 7, 
+    borderRadius: 10, 
+    borderWidth: 1.2,
+    backgroundColor: colors.primary + "10",
+    borderColor: colors.primary,
+  },
+  manageBtnText: { fontSize: 10, fontWeight: "900", color: colors.primary, letterSpacing: 0.3 },
+
+  // Empty State Styles
+  emptyState: { flex: 1, alignItems: "center", justifyContent: "center", marginTop: 80, paddingHorizontal: 40 },
+  emptyStateTitle: { color: colors.text, fontSize: 20, fontWeight: "900", marginTop: 24, letterSpacing: -0.5 },
+  emptyStateSub: { color: colors.subtext, fontSize: 15, textAlign: "center", marginTop: 10, fontWeight: "700", lineHeight: 22 },
+
+  // Modal & Other Styles
+  scrollContent: { paddingBottom: 140 },
+  modalOverlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.85)", justifyContent: "flex-end" },
+  modalContent: { 
+    backgroundColor: colors.background, 
+    borderTopLeftRadius: 40, 
+    borderTopRightRadius: 40, 
+    minHeight: "75%", 
+    padding: 24, 
+    borderWidth: 1, 
+    borderColor: colors.border, 
+    borderBottomWidth: 0 
+  },
+  dragIndicator: { width: 40, height: 5, backgroundColor: colors.border, borderRadius: 5, alignSelf: "center", marginBottom: 20 },
+  modalHeaderInner: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 24 },
+  closeBtn: { 
+    width: 40, 
+    height: 40, 
+    borderRadius: 20, 
+    backgroundColor: colors.cardElevated, 
+    justifyContent: "center", 
+    alignItems: "center",
+    borderWidth: 1,
+    borderColor: colors.border
+  },
+  modalTitle: { color: colors.text, fontSize: 26, fontWeight: "900", letterSpacing: -1.2 },
+  modalBody: { flex: 1 },
+  inputGroup: { marginBottom: 20 },
+  inputLabel: { color: colors.subtext, fontSize: 13, fontWeight: "900", marginBottom: 8, marginLeft: 4, letterSpacing: 0.5 },
+  input: { 
+    backgroundColor: colors.cardElevated, 
+    borderRadius: 18, 
+    height: 56, 
+    paddingHorizontal: 16, 
+    color: colors.text, 
+    fontSize: 16, 
+    borderWidth: 1, 
+    borderColor: colors.border, 
     justifyContent: 'center',
+    fontWeight: "700"
   },
-  submitButton: {
-    backgroundColor: colors.primary,
-    height: 60,
-    borderRadius: 20,
-    alignItems: "center",
-    justifyContent: "center",
-    marginTop: 20,
+  submitButton: { 
+    backgroundColor: colors.primary, 
+    height: 64, 
+    borderRadius: 20, 
+    alignItems: "center", 
+    justifyContent: "center", 
+    marginTop: 20, 
     marginBottom: 40,
+    shadowColor: colors.primary,
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.4,
+    shadowRadius: 12,
+    elevation: 8,
   },
-  submitButtonText: { color: colors.background, fontSize: 18, fontWeight: "900" },
-  routeSelectorContainer: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 8,
-    marginTop: 5,
+  submitButtonText: { color: colors.onPrimary, fontSize: 18, fontWeight: "900", letterSpacing: 0.5 },
+  
+  routeSelectorContainer: { flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 6 },
+  routeBadge: { 
+    paddingHorizontal: 16, 
+    paddingVertical: 12, 
+    borderRadius: 14, 
+    backgroundColor: colors.card, 
+    borderWidth: 1, 
+    borderColor: colors.border 
   },
-  routeBadge: {
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 14,
-    backgroundColor: colors.card,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  routeBadgeActive: {
-    backgroundColor: colors.primary + "15",
-    borderColor: colors.primary,
-  },
-  routeBadgeText: {
-    color: colors.subtext,
-    fontSize: 12,
-    fontWeight: "800",
-  },
-  routeBadgeTextActive: {
-    color: colors.primary,
-  },
-  locationBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: colors.card,
-    height: 55,
-    borderRadius: 20,
-    borderColor: colors.border,
-    marginBottom: 20,
-    gap: 10,
-  },
-  locationBtnActive: {
-    backgroundColor: "#00e5ff20",
-    borderColor: colors.primary,
-  },
-  locationBtnText: {
-    color: colors.subtext,
-    fontSize: 13,
-    fontWeight: "900",
-  },
-  // Advanced Edit Styles
-  editPhotoContainer: {
-    width: 120,
-    height: 120,
-    borderRadius: 60,
-    backgroundColor: colors.card,
-    borderWidth: 2,
-    borderColor: colors.primary,
-    padding: 3,
+  routeBadgeActive: { backgroundColor: colors.primary + "15", borderColor: colors.primary },
+  routeBadgeText: { color: colors.subtext, fontSize: 13, fontWeight: "900" },
+  routeBadgeTextActive: { color: colors.primary },
+
+  editPhotoContainer: { 
+    width: 140, 
+    height: 140, 
+    borderRadius: 32, 
+    backgroundColor: colors.cardElevated, 
+    borderWidth: 2, 
+    borderColor: colors.primary, 
+    padding: 4, 
     position: "relative",
+    alignSelf: "center",
+    marginBottom: 24,
+    shadowColor: colors.primary,
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.2,
+    shadowRadius: 12,
+    elevation: 6
   },
-  editPhotoImage: {
-    width: "100%",
-    height: "100%",
-    borderRadius: 60,
+  editPhotoImage: { width: "100%", height: "100%", borderRadius: 28 },
+  editPhotoPlaceholder: { flex: 1, justifyContent: "center", alignItems: "center", borderRadius: 28 },
+  editPhotoBadge: { 
+    position: "absolute", 
+    bottom: -8, 
+    right: -8, 
+    backgroundColor: colors.primary, 
+    width: 40, 
+    height: 40, 
+    borderRadius: 14, 
+    justifyContent: "center", 
+    alignItems: "center", 
+    borderWidth: 4, 
+    borderColor: colors.background 
   },
-  editPhotoPlaceholder: {
-    flex: 1,
-    justifyContent: "center",
-    alignItems: "center",
-    borderRadius: 60,
+  
+  editLoanSection: { marginTop: 10, paddingTop: 24, borderTopWidth: 1, borderTopColor: colors.separator },
+  sectionDividerTitle: { color: colors.primary, fontSize: 12, fontWeight: "900", letterSpacing: 2, marginBottom: 20, textAlign: "center" },
+  compactForm: { gap: 18 },
+  formRow: { flexDirection: "row", gap: 16, alignItems: "center" },
+  compactInput: { 
+    backgroundColor: colors.cardElevated, 
+    borderRadius: 14, 
+    height: 52, 
+    paddingHorizontal: 16, 
+    color: colors.text, 
+    fontSize: 15, 
+    borderWidth: 1, 
+    borderColor: colors.border,
+    fontWeight: "700"
   },
-  editPhotoBadge: {
+  phoneInputRow: { 
+    flexDirection: "row", 
+    backgroundColor: colors.cardElevated, 
+    borderRadius: 14, 
+    height: 52, 
+    borderWidth: 1, 
+    borderColor: colors.border, 
+    overflow: "hidden" 
+  },
+  phoneInput: { flex: 1, height: "100%", paddingHorizontal: 12, color: colors.text, fontSize: 15, fontWeight: "700" },
+  compactSubmitBtn: { 
+    flexDirection: "row", 
+    backgroundColor: colors.primary, 
+    height: 60, 
+    borderRadius: 18, 
+    justifyContent: "center", 
+    alignItems: "center", 
+    marginTop: 10, 
+    gap: 12,
+    shadowColor: colors.primary,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 10,
+    elevation: 6
+  },
+  compactSubmitText: { color: colors.onPrimary, fontSize: 16, fontWeight: "900", letterSpacing: 0.5 },
+
+  // Guide Styles
+  guideOverlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.9)", justifyContent: "center", alignItems: "center", padding: 24 },
+  guideCard: { backgroundColor: colors.card, width: "100%", padding: 32, borderRadius: 40, alignItems: "center", borderWidth: 1, borderColor: colors.primary + "40" },
+  guideIconBox: { width: 72, height: 72, borderRadius: 24, backgroundColor: colors.primary + "15", justifyContent: "center", alignItems: "center", marginBottom: 24 },
+  guideTitle: { color: colors.text, fontSize: 26, fontWeight: "900", marginBottom: 16, textAlign: "center", letterSpacing: -1 },
+  guideText: { color: colors.subtext, fontSize: 17, textAlign: "center", lineHeight: 26, marginBottom: 32, fontWeight: "600" },
+  guideDots: { flexDirection: "row", gap: 10, marginBottom: 32 },
+  guideDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: colors.border },
+  guideDotActive: { width: 28, backgroundColor: colors.primary },
+  guideButton: { flexDirection: "row", backgroundColor: colors.primary, width: "100%", height: 60, borderRadius: 20, justifyContent: "center", alignItems: "center" },
+  guideButtonText: { color: colors.onPrimary, fontSize: 18, fontWeight: "900" },
+
+  // Premium Bottom Sheet Styles
+  premiumBottomSheet: {
+    backgroundColor: colors.card,
+    borderTopLeftRadius: 44,
+    borderTopRightRadius: 44,
+    padding: 24,
+    maxHeight: "85%",
     position: "absolute",
-    bottom: 5,
-    right: 5,
-    backgroundColor: colors.primary,
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    justifyContent: "center",
-    alignItems: "center",
-    borderWidth: 3,
-    borderColor: colors.background,
+    bottom: 0,
+    left: 0,
+    right: 0,
+    borderTopWidth: 1.5,
+    borderColor: colors.primaryGlow,
+    shadowColor: colors.primary,
+    shadowOffset: { width: 0, height: -10 },
+    shadowOpacity: 0.2,
+    shadowRadius: 20,
+    elevation: 20,
   },
-  editLoanSection: {
-    marginTop: 10,
-    paddingTop: 20,
-    borderTopWidth: 1,
-    borderTopColor: colors.border,
+  sheetHandle: { width: 44, height: 6, backgroundColor: colors.border, borderRadius: 3, alignSelf: "center", marginBottom: 24 },
+  sheetHeader: { 
+    flexDirection: "row", 
+    alignItems: "center", 
+    marginBottom: 28, 
+    backgroundColor: colors.background, 
+    padding: 18, 
+    borderRadius: 24, 
+    borderWidth: 1, 
+    borderColor: colors.border 
   },
-  sectionDividerTitle: {
-    color: colors.primary,
-    fontSize: 12,
-    fontWeight: "900",
-    letterSpacing: 1,
-    marginBottom: 15,
-    textAlign: "center",
+  sheetAvatarBox: { 
+    width: 60, 
+    height: 60, 
+    borderRadius: 18, 
+    backgroundColor: colors.primaryDim, 
+    justifyContent: "center", 
+    alignItems: "center", 
+    overflow: "hidden",
+    borderWidth: 1.5,
+    borderColor: colors.borderGlow
   },
+  sheetAvatar: { width: "100%", height: "100%" },
+  sheetAvatarText: { color: colors.primary, fontSize: 26, fontWeight: "900" },
+  sheetHeaderText: { marginLeft: 16, flex: 1 },
+  sheetClientName: { color: colors.text, fontSize: 20, fontWeight: "900", letterSpacing: -0.5 },
+  sheetClientPhone: { color: colors.subtext, fontSize: 13, fontWeight: "700", marginTop: 2 },
+  
+  sheetOption: { 
+    flexDirection: "row", 
+    alignItems: "center", 
+    paddingVertical: 14, 
+    borderBottomWidth: 1, 
+    borderBottomColor: colors.separator 
+  },
+  sheetOptionIcon: { 
+    width: 48, 
+    height: 48, 
+    borderRadius: 16, 
+    justifyContent: "center", 
+    alignItems: "center", 
+    marginRight: 16,
+    backgroundColor: colors.cardElevated,
+    borderWidth: 1,
+    borderColor: colors.border
+  },
+  sheetOptionLabel: { color: colors.text, fontSize: 16, fontWeight: "900" },
+  sheetOptionSub: { color: colors.subtext, fontSize: 12, fontWeight: "700", marginTop: 2 },
+  
+  sheetCancelBtn: { 
+    marginTop: 24, 
+    height: 60, 
+    borderRadius: 20, 
+    backgroundColor: colors.dangerDim, 
+    justifyContent: "center", 
+    alignItems: "center", 
+    borderWidth: 1, 
+    borderColor: colors.danger + "40" 
+  },
+  sheetCancelText: { color: colors.danger, fontSize: 16, fontWeight: "900", letterSpacing: 0.5 },
 });

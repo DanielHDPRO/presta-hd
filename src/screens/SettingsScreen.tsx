@@ -27,7 +27,7 @@ import {
   Menu,
   X,
   LayoutTemplate,
-  CheckCircle2,
+  CheckCircle,
   Circle,
   CreditCard,
   BarChart3,
@@ -47,7 +47,12 @@ import {
   Globe,
   Crown,
   Gift,
+  Fingerprint,
+  Lock,
+  RefreshCcw,
 } from "lucide-react-native";
+import { setupNotificationChannels, requestNotificationPermissions, scheduleLocalNotification } from "../services/NotificationService";
+import { ScreenHeader } from "../components/ScreenHeader";
 import { LinearGradient } from "expo-linear-gradient";
 
 const ICON_MAP: any = {
@@ -58,12 +63,14 @@ const ICON_MAP: any = {
 import { useAuth } from "../contexts/AuthContext";
 import { useAlert } from "../contexts/AlertContext";
 import { db } from "../firebase";
-import { doc, setDoc } from "@react-native-firebase/firestore";
 import { useState, useEffect } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { DeviceEventEmitter } from "react-native";
 import { useTheme } from "../contexts/ThemeContext";
-import { Moon, Sun, Smartphone } from "lucide-react-native";
+import { Moon, Sun, Smartphone, Languages } from "lucide-react-native";
+import { useLanguage } from "../contexts/LanguageContext";
+import * as LocalAuthentication from 'expo-local-authentication';
+import * as SecureStore from 'expo-secure-store';
 
 export const SettingsScreen = ({ navigation }: any) => {
   const { theme, mode, setMode, colors } = useTheme();
@@ -79,10 +86,11 @@ export const SettingsScreen = ({ navigation }: any) => {
   const [isTabModalOpen, setIsTabModalOpen] = useState(false);
   const [tempConfig, setTempConfig] = useState<any[]>([]);
   const [isSubscriptionModalOpen, setIsSubscriptionModalOpen] = useState(false);
+  const [isLanguageModalOpen, setIsLanguageModalOpen] = useState(false);
+  const { language, setLanguage, t } = useLanguage();
   
   const AVAILABLE_SCREENS = [
     { id: "Dashboard", label: "Inicio", defaultIcon: "LayoutDashboard" },
-    { id: "Payments", label: "Recojo", defaultIcon: "CreditCard" },
     { id: "Clients", label: "Clientes", defaultIcon: "Users" },
     { id: "Cashflow", label: "Caja", defaultIcon: "BarChart3" },
     { id: "Simulator", label: "Simulador", defaultIcon: "Calculator" },
@@ -172,6 +180,14 @@ export const SettingsScreen = ({ navigation }: any) => {
   const [hasPin, setHasPin] = useState(false);
   const [isPinModalOpen, setIsPinModalOpen] = useState(false);
   const [pin, setPin] = useState("");
+  const [isBiometricsSupported, setIsBiometricsSupported] = useState(false);
+  const [isBiometricsEnabled, setIsBiometricsEnabled] = useState(false);
+
+  // Password Change State
+  const [isPassModalOpen, setIsPassModalOpen] = useState(false);
+  const [newPass, setNewPass] = useState("");
+  const [confirmPass, setConfirmPass] = useState("");
+  const { updateUserPassword } = useAuth();
 
   // Localization State
   const [isCountryModalOpen, setIsCountryModalOpen] = useState(false);
@@ -206,6 +222,14 @@ export const SettingsScreen = ({ navigation }: any) => {
       } else {
         setSelectedCountry(COUNTRIES[0]); // Default Peru
       }
+
+      // Biometrics check
+      const hasHardware = await LocalAuthentication.hasHardwareAsync();
+      const isEnrolled = await LocalAuthentication.isEnrolledAsync();
+      setIsBiometricsSupported(hasHardware && isEnrolled);
+
+      const enabled = await AsyncStorage.getItem("userBiometricsEnabled");
+      setIsBiometricsEnabled(enabled === "true");
     };
     loadSettings();
   }, []);
@@ -266,18 +290,103 @@ export const SettingsScreen = ({ navigation }: any) => {
   const handleRemovePin = async () => {
     showAlert({
       title: "Eliminar PIN",
-      message: "¿Estás seguro de que deseas desactivar la seguridad por PIN?",
+      message: "¿Estás seguro de que deseas desactivar la seguridad por PIN? Esto también desactivará el acceso por huella.",
       type: "info",
       onConfirm: async () => {
         await AsyncStorage.removeItem("userAppPin");
+        await AsyncStorage.removeItem("userBiometricsEnabled");
+        await SecureStore.deleteItemAsync("user_email");
+        await SecureStore.deleteItemAsync("user_password");
         setHasPin(false);
+        setIsBiometricsEnabled(false);
         showAlert({
           title: "Seguridad Desactivada",
-          message: "Se ha eliminado el PIN de acceso.",
+          message: "Se ha eliminado el PIN y la huella de acceso.",
           type: "success"
         });
       }
     });
+  };
+
+  const handleToggleBiometrics = async () => {
+    try {
+      if (!hasPin) {
+        showAlert({ 
+          title: "PIN Requerido", 
+          message: "Para activar el acceso por huella, primero debes configurar un PIN de seguridad.", 
+          type: "warning" 
+        });
+        return;
+      }
+
+      const hasHardware = await LocalAuthentication.hasHardwareAsync();
+      const isEnrolled = await LocalAuthentication.isEnrolledAsync();
+      const supportedTypes = await LocalAuthentication.supportedAuthenticationTypesAsync();
+      
+      console.log("Biometric Check:", { hasHardware, isEnrolled, supportedTypes });
+
+      if (!hasHardware) {
+        showAlert({ title: "Sin Hardware", message: "Tu dispositivo no cuenta con sensor de huella o biometría.", type: "error" });
+        return;
+      }
+
+      if (!isEnrolled) {
+        showAlert({ title: "Sin Huellas", message: "No tienes huellas registradas en los ajustes de tu sistema Android.", type: "warning" });
+        return;
+      }
+
+      if (!isBiometricsEnabled) {
+        // Activating: need to authenticate first to "confirm"
+        const result = await LocalAuthentication.authenticateAsync({
+          promptMessage: "Confirma tu identidad para activar la huella",
+          cancelLabel: "Cancelar",
+          fallbackLabel: "Usar PIN",
+          disableDeviceFallback: false,
+        });
+
+        if (result.success) {
+          await AsyncStorage.setItem("userBiometricsEnabled", "true");
+          setIsBiometricsEnabled(true);
+          showAlert({ title: "Huella Activada", message: "Ahora puedes entrar con tu huella. Asegúrate de haber iniciado sesión con contraseña al menos una vez.", type: "success" });
+        } else {
+          console.log("Authentication failed:", result);
+        }
+      } else {
+        // Deactivating
+        await AsyncStorage.removeItem("userBiometricsEnabled");
+        await SecureStore.deleteItemAsync("user_email");
+        await SecureStore.deleteItemAsync("user_password");
+        setIsBiometricsEnabled(false);
+        showAlert({ title: "Huella Desactivada", message: "Ya no se solicitará la huella.", type: "success" });
+      }
+    } catch (error: any) {
+      console.error("handleToggleBiometrics error:", error);
+      showAlert({ title: "Error", message: "Ocurrió un error al intentar configurar la biometría: " + error.message, type: "error" });
+    }
+  };
+
+  const handleChangePassword = async () => {
+    if (newPass.length < 6) {
+      showAlert({ title: "Error", message: "La contraseña debe tener al menos 6 caracteres.", type: "error" });
+      return;
+    }
+    if (newPass !== confirmPass) {
+      showAlert({ title: "Error", message: "Las contraseñas no coinciden.", type: "error" });
+      return;
+    }
+
+    setIsSaving(true);
+    try {
+      await updateUserPassword(newPass);
+      showAlert({ title: "Éxito", message: "Contraseña actualizada correctamente.", type: "success" });
+      setIsPassModalOpen(false);
+      setNewPass("");
+      setConfirmPass("");
+    } catch (e: any) {
+      showAlert({ title: "Error", message: "Error al cambiar contraseña. Es posible que debas cerrar sesión y volver a entrar para realizar esta acción.", type: "error" });
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const handleLogout = () => {
@@ -357,21 +466,56 @@ export const SettingsScreen = ({ navigation }: any) => {
     </TouchableOpacity>
   );
 
+  const handleTestNotification = async () => {
+    try {
+      await setupNotificationChannels();
+      const granted = await requestNotificationPermissions();
+      if (!granted) {
+        showAlert({
+          title: "Permiso Denegado",
+          message: "No tienes permisos de notificación. Por favor, actívalos en Ajustes > Aplicaciones > PrestaHD > Notificaciones.",
+          type: "error"
+        });
+        return;
+      }
+      
+      // Schedule for 1 second later
+      const id = await scheduleLocalNotification(
+        "🔔 Notificaciones Activas",
+        "¡Excelente! Toca aquí para ver tu historial de alertas.",
+        1,
+        { screen: "Notifications" }
+      );
+      
+      if (id) {
+        showAlert({
+          title: "Prueba Enviada",
+          message: "Recibirás una notificación de prueba en 1 segundo. Si no llega, verifica que el modo 'No Molestar' esté desactivado.",
+          type: "success"
+        });
+      } else {
+        showAlert({
+          title: "Error de Motor",
+          message: "El motor de notificaciones no pudo programar la alerta. Reinicia la app e intenta de nuevo.",
+          type: "error"
+        });
+      }
+    } catch (error) {
+      console.log("Error testing notifications:", error);
+    }
+  };
+
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]}>
-      <View style={[styles.header, { backgroundColor: colors.header }]}>
-        <TouchableOpacity onPress={() => navigation.openDrawer()}>
-          <Menu size={26} color={colors.text} />
-        </TouchableOpacity>
-        <Text style={[styles.headerTitle, { color: colors.text }]}>Más</Text>
-        <View style={styles.headerIcons}>
-          <TouchableOpacity
-            onPress={() => {}}
-          >
-            <Bell size={24} color={colors.text} />
+      <ScreenHeader 
+        title={t('settings') || "Configuración"} 
+        navigation={navigation}
+        rightElement={
+          <TouchableOpacity onPress={() => {}}>
+            <Bell size={22} color={colors.text} />
           </TouchableOpacity>
-        </View>
-      </View>
+        }
+      />
       <ScrollView contentContainerStyle={styles.scrollContent}>
         <View style={styles.profileSection}>
           <View style={[styles.avatar, { backgroundColor: colors.primary + "15", borderColor: colors.primary + "40", overflow: 'hidden' }]}>
@@ -389,8 +533,8 @@ export const SettingsScreen = ({ navigation }: any) => {
             const remainingTime = calculateRemainingTime();
             const isExpired = remainingTime === "Expirado";
             const isPro = profile?.isPro;
-            const badgeColor = isExpired ? "#ef4444" : (isPro ? "#00c288" : "#f59e0b");
-            const badgeText = isExpired ? "PLAN EXPIRADO" : (isPro ? "PLAN PRO ACTIVADO" : "MODO PRUEBA");
+             const badgeColor = isExpired ? "#ef4444" : (isPro ? "#00e5ff" : "#f59e0b");
+             const badgeText = isExpired ? "PLAN EXPIRADO" : (isPro ? "PLAN PREMIUM" : "MODO PRUEBA");
             
             // Show the large premium banner if the user is in trial mode
             const isAdmin = profile?.role === "admin";
@@ -414,9 +558,9 @@ export const SettingsScreen = ({ navigation }: any) => {
                } : {
                  colors: ['#ff6b00', '#ff006a'], // Orange to Pink (Trial)
                  icon: Zap,
-                 badgeText: "7 DÍAS GRATIS",
-                 title: "Prueba Premium gratis",
-                 sub: "Sin pago ahora",
+                 badgeText: remainingTime ? remainingTime.toUpperCase() : "PRUEBA GRATIS",
+                 title: "Modo Prueba Activo",
+                 sub: "Disfruta de las funciones Pro",
                  shadow: "#ff006a"
                };
 
@@ -457,18 +601,13 @@ export const SettingsScreen = ({ navigation }: any) => {
                      </View>
                      
                      <View style={{ flex: 1 }}>
-                       <View style={{ 
-                         flexDirection: 'row', 
-                         alignItems: 'center', 
-                         backgroundColor: 'rgba(255,255,255,0.25)', 
-                         alignSelf: 'flex-start', 
-                         paddingHorizontal: 8, 
-                         paddingVertical: 4, 
-                         borderRadius: 8, 
-                         marginBottom: 4 
-                       }}>
-                         <Gift size={12} color="#ffffff" style={{ marginRight: 4 }} />
-                         <Text style={{ color: '#ffffff', fontSize: 10, fontWeight: '900', letterSpacing: 0.5 }}>{bannerConfig.badgeText}</Text>
+                       <View style={{ marginBottom: 6 }}>
+                         <PremiumLabel 
+                           text={bannerConfig.badgeText} 
+                           color="#ffffff" 
+                           icon={Gift} 
+                           iconSize={12}
+                         />
                        </View>
                        <Text style={{ color: '#ffffff', fontSize: 16, fontWeight: '900', letterSpacing: 0.2 }}>{bannerConfig.title}</Text>
                        <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 13, marginTop: 1 }}>{bannerConfig.sub}</Text>
@@ -488,34 +627,35 @@ export const SettingsScreen = ({ navigation }: any) => {
                  </TouchableOpacity>
                );
             }
-
+            
             return (
-              <View style={[styles.proBadge, { backgroundColor: badgeColor + "20", borderColor: badgeColor + "40" }]}>
-                <Text style={[styles.proText, { color: badgeColor }]}>
-                  {badgeText} {remainingTime && !isExpired ? `| ${remainingTime.toUpperCase()}` : ""}
-                </Text>
+              <View style={{ marginTop: 15, alignSelf: 'center' }}>
+                <PremiumLabel 
+                  text={`${badgeText} ${remainingTime && !isExpired ? `| ${remainingTime.toUpperCase()}` : ""}`}
+                  color={badgeColor}
+                />
               </View>
             );
           })()}
         </View>
 
         <View style={styles.section}>
-          <Text style={[styles.sectionTitle, { color: colors.subtext }]}>Licencia</Text>
+          <Text style={[styles.sectionTitle, { color: colors.subtext }]}>{t('Licencia')}</Text>
           <SettingItem
             icon={Crown}
-            label="Membresía y Soporte"
-            value="Ver planes Pro o contactar ayuda"
+            label={t('membership_support')}
+            value={t('membership_sub')}
             color="#facc15"
             onPress={handlePremiumPress}
           />
         </View>
 
         <View style={styles.section}>
-          <Text style={[styles.sectionTitle, { color: colors.subtext }]}>Cuenta</Text>
+          <Text style={[styles.sectionTitle, { color: colors.subtext }]}>{t('account')}</Text>
           <SettingItem
             icon={User}
-            label="Perfil"
-            value="Editar datos"
+            label={t('profile')}
+            value={t('edit')}
             onPress={() => {
               setEditName(profile?.name || "");
               setIsModalOpen(true);
@@ -523,10 +663,17 @@ export const SettingsScreen = ({ navigation }: any) => {
           />
           <SettingItem
             icon={Moon}
-            label="Tema de la App"
+            label={t('theme')}
             value={mode === "light" ? "Modo Claro" : mode === "dark" ? "Modo Oscuro" : "Sistema"}
             color={colors.primary}
             onPress={() => setIsThemeModalOpen(true)}
+          />
+          <SettingItem
+            icon={Languages}
+            label={t('language')}
+            value={language === 'es' ? 'Español' : 'English'}
+            color="#ec4899"
+            onPress={() => setIsLanguageModalOpen(true)}
           />
           <SettingItem
             icon={Globe}
@@ -537,49 +684,58 @@ export const SettingsScreen = ({ navigation }: any) => {
           />
           <SettingItem
             icon={Shield}
-            label="Seguridad"
+            label={t('security')}
             value={hasPin ? "PIN Activado" : "Configurar PIN"}
             color={hasPin ? colors.primary : colors.subtext}
             onPress={() => (hasPin ? handleRemovePin() : setIsPinModalOpen(true))}
           />
           <SettingItem
+            icon={Lock}
+            label="Cambiar Contraseña"
+            value="Actualizar acceso a la app"
+            color="#f97316"
+            onPress={() => setIsPassModalOpen(true)}
+          />
+          <SettingItem
+            icon={Fingerprint}
+            label="Acceso por Huella"
+            value={isBiometricsEnabled ? "Activado" : "Desactivado"}
+            color={isBiometricsEnabled ? "#10b981" : colors.subtext}
+            onPress={handleToggleBiometrics}
+          />
+          <SettingItem
             icon={Bell}
-            label="Notificaciones"
-            value="Activas"
-            onPress={() => {
-              showAlert({
-                title: "Notificaciones",
-                message: "Las notificaciones inteligentes están activadas por defecto para el plan Pro.",
-                type: "info"
-              });
-            }}
+            label={t('notifications')}
+            value="Probar si las alertas funcionan"
+            color="#00e5ff"
+            onPress={handleTestNotification}
           />
         </View>
 
         <View style={styles.section}>
-          <Text style={[styles.sectionTitle, { color: colors.subtext }]}>Sistema</Text>
+          <Text style={[styles.sectionTitle, { color: colors.subtext }]}>{t('system')}</Text>
           <SettingItem
             icon={LayoutTemplate}
-            label="Personalizar Menú"
-            value="Elige las 4 pestañas inferiores"
+            label={t('customize_menu')}
+            value={t('customize_sub')}
             color="#8b5cf6"
             onPress={() => setIsTabModalOpen(true)}
           />
           <SettingItem
             icon={Database}
-            label="Base de Datos"
-            value="Sincronización forzada"
+            label={t('database')}
+            value={t('database_sub')}
             color={colors.accent}
-            onPress={forceResync}
+            onPress={() => navigation.navigate("Database")}
           />
           <SettingItem
             icon={Info}
-            label="Acerca de"
-            value="Versión 1.0.0 (Nativa)"
+            label={t('about')}
+            value={t('version')}
             onPress={() =>
               showAlert({
                 title: "PrestaHD Pro",
-                message: "Versión 1.0.0 Nativa\nDiseñado para una gestión financiera impecable.\n\nSoporte: flyershdpro@gmail.com",
+                message: "Version 1.0.0 Native\nDesigned for flawless financial management.\n\nSupport: flyershdpro@gmail.com",
                 type: "info"
               })
             }
@@ -588,7 +744,7 @@ export const SettingsScreen = ({ navigation }: any) => {
 
         <TouchableOpacity style={styles.logoutButton} onPress={handleLogout}>
           <LogOut size={20} color="#ef4444" />
-          <Text style={styles.logoutText}>Cerrar Sesión</Text>
+          <Text style={styles.logoutText}>{t('logout')}</Text>
         </TouchableOpacity>
       </ScrollView>
 
@@ -625,7 +781,48 @@ export const SettingsScreen = ({ navigation }: any) => {
                     <m.icon size={20} color={m.color} />
                   </View>
                   <Text style={[styles.label, { color: colors.text, flex: 1 }]}>{m.label}</Text>
-                  {mode === m.id && <CheckCircle2 size={20} color={m.color} />}
+                  {mode === m.id && <CheckCircle size={20} color={m.color} />}
+                </TouchableOpacity>
+              ))}
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+
+      {/* Language Selection Modal */}
+      <Modal visible={isLanguageModalOpen} animationType="slide" transparent={true}>
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalContent, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, { color: colors.text }]}>{t('language')}</Text>
+              <TouchableOpacity onPress={() => setIsLanguageModalOpen(false)}>
+                <X size={24} color={colors.subtext} />
+              </TouchableOpacity>
+            </View>
+
+            <View style={{ gap: 12, marginTop: 10 }}>
+              {[
+                { id: 'es', label: 'Español', flag: '🇪🇸' },
+                { id: 'en', label: 'English', flag: '🇺🇸' }
+              ].map((lang) => (
+                <TouchableOpacity
+                  key={lang.id}
+                  style={[
+                    styles.item,
+                    { backgroundColor: colors.background, borderColor: language === lang.id ? '#ec4899' : colors.border }
+                  ]}
+                  onPress={() => {
+                    setLanguage(lang.id as any);
+                    setIsLanguageModalOpen(false);
+                    showAlert({ title: t('success'), message: language === 'es' ? 'Language set to English' : 'Idioma cambiado a Español', type: "success" });
+                  }}
+                >
+                  <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}>
+                    <Text style={{ fontSize: 20, marginRight: 12 }}>{lang.flag}</Text>
+                    <Text style={[styles.label, { color: colors.text }]}>{lang.label}</Text>
+                  </View>
+                  {language === lang.id && <CheckCircle size={20} color="#ec4899" />}
                 </TouchableOpacity>
               ))}
             </View>
@@ -766,12 +963,13 @@ export const SettingsScreen = ({ navigation }: any) => {
                     <Text style={[styles.label, selectedCountry?.id === item.id && { color: colors.primary }]}>
                       {item.name}
                     </Text>
-                    <Text style={styles.value}>
-                      Moneda: {item.currency} | Código: {item.code}
-                    </Text>
+                    <View style={{ flexDirection: 'row', gap: 6, marginTop: 8, flexWrap: 'wrap' }}>
+                      <PremiumLabel text={`MONEDA: ${item.currency}`} color="#64748b" />
+                      <PremiumLabel text={`CÓDIGO: ${item.code}`} color="#64748b" />
+                    </View>
                   </View>
                   {selectedCountry?.id === item.id && (
-                    <CheckCircle2 size={20} color={colors.primary} />
+                  <CheckCircle size={20} color={colors.primary} />
                   )}
                 </TouchableOpacity>
               ))}
@@ -814,6 +1012,66 @@ export const SettingsScreen = ({ navigation }: any) => {
                 disabled={pin.length !== 4}
               >
                 <Text style={styles.submitButtonText}>Activar Seguridad</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Change Password Modal */}
+      <Modal visible={isPassModalOpen} animationType="slide" transparent={true}>
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalContent, { backgroundColor: colors.card, borderColor: colors.border, minHeight: '60%' }]}>
+            <View style={styles.modalHeader}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                <View style={{ width: 40, height: 40, borderRadius: 12, backgroundColor: '#f9731615', justifyContent: 'center', alignItems: 'center' }}>
+                  <Lock size={20} color="#f97316" />
+                </View>
+                <View>
+                  <Text style={[styles.modalTitle, { color: colors.text }]}>Seguridad</Text>
+                  <Text style={{ color: colors.subtext, fontSize: 12 }}>Cambiar contraseña de la app</Text>
+                </View>
+              </View>
+              <TouchableOpacity onPress={() => setIsPassModalOpen(false)}>
+                <X size={24} color={colors.subtext} />
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.modalBody}>
+              <View style={styles.inputGroup}>
+                <Text style={[styles.inputLabel, { color: colors.subtext }]}>Nueva Contraseña</Text>
+                <TextInput
+                  style={[styles.input, { backgroundColor: colors.background, color: colors.text, borderColor: colors.border }]}
+                  placeholder="Mínimo 6 caracteres"
+                  placeholderTextColor={colors.subtext}
+                  secureTextEntry
+                  value={newPass}
+                  onChangeText={setNewPass}
+                />
+              </View>
+
+              <View style={styles.inputGroup}>
+                <Text style={[styles.inputLabel, { color: colors.subtext }]}>Confirmar Contraseña</Text>
+                <TextInput
+                  style={[styles.input, { backgroundColor: colors.background, color: colors.text, borderColor: colors.border }]}
+                  placeholder="Repite la contraseña"
+                  placeholderTextColor={colors.subtext}
+                  secureTextEntry
+                  value={confirmPass}
+                  onChangeText={setConfirmPass}
+                />
+              </View>
+
+              <TouchableOpacity
+                style={[styles.submitButton, { backgroundColor: colors.primary, marginTop: 10 }]}
+                onPress={handleChangePassword}
+                disabled={isSaving}
+              >
+                {isSaving ? (
+                  <ActivityIndicator color="white" />
+                ) : (
+                  <Text style={[styles.submitButtonText, { color: theme === "dark" ? "black" : "white" }]}>Actualizar Ahora</Text>
+                )}
               </TouchableOpacity>
             </View>
           </View>
@@ -899,173 +1157,201 @@ const getStyles = (colors: any) => StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
     paddingHorizontal: 20,
-    paddingTop: Platform.OS === "android" ? (StatusBar.currentHeight || 0) + 10 : 15,
-    paddingBottom: 15,
-    backgroundColor: colors.card,
+    paddingTop: Platform.OS === "android" ? (StatusBar.currentHeight || 0) + 12 : 15,
+    paddingBottom: 16,
+    backgroundColor: colors.header,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.separator,
+  },
+  menuBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    backgroundColor: colors.cardElevated,
+    justifyContent: "center",
+    alignItems: "center",
+    borderWidth: 1,
+    borderColor: colors.border,
   },
   headerTitle: {
     fontSize: 22,
     fontWeight: "900",
     color: colors.text,
-    letterSpacing: -0.5,
+    letterSpacing: -0.8,
   },
-  headerIcons: { flexDirection: "row", gap: 15 },
-  scrollContent: { padding: 20 },
-  profileSection: { alignItems: "center", marginBottom: 40, marginTop: 20 },
+  headerIcons: { flexDirection: "row", gap: 12 },
+  scrollContent: { padding: 20, paddingBottom: 40 },
+  profileSection: { alignItems: "center", marginBottom: 36, marginTop: 12 },
   avatar: {
-    width: 80,
-    height: 80,
-    borderRadius: 40,
+    width: 90,
+    height: 90,
+    borderRadius: 28,
     backgroundColor: colors.primary + "20",
     alignItems: "center",
     justifyContent: "center",
-    borderWidth: 1,
-    borderColor: colors.primary + "40",
-    marginBottom: 15,
+    borderWidth: 2.5,
+    borderColor: colors.primary + "60",
+    marginBottom: 16,
+    shadowColor: colors.primary,
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.25,
+    shadowRadius: 12,
+    elevation: 6,
   },
-  avatarText: { color: colors.primary, fontSize: 32, fontWeight: "900" },
-  userName: { color: colors.text, fontSize: 22, fontWeight: "800" },
-  userEmail: { color: colors.subtext, fontSize: 14, marginTop: 4 },
-  proBadge: {
-    backgroundColor: colors.primary + "20",
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 20,
-    marginTop: 12,
-    borderWidth: 1,
-    borderColor: colors.primary + "40",
-  },
-  proText: { color: colors.primary, fontSize: 10, fontWeight: "900" },
-
-  section: { marginBottom: 30 },
+  avatarText: { color: colors.primary, fontSize: 36, fontWeight: "900" },
+  userName: { color: colors.text, fontSize: 24, fontWeight: "900", marginBottom: 4, letterSpacing: -0.8 },
+  userEmail: { color: colors.subtext, fontSize: 13, fontWeight: "600" },
+  solidPillRow: { flexDirection: "row", gap: 8, marginTop: 10 },
+  section: { marginBottom: 32 },
   sectionTitle: {
     color: colors.subtext,
     fontSize: 12,
-    fontWeight: "800",
+    fontWeight: "900",
     textTransform: "uppercase",
-    marginBottom: 15,
-    marginLeft: 5,
+    letterSpacing: 1.5,
+    marginBottom: 14,
+    marginLeft: 4,
   },
   item: {
     flexDirection: "row",
     alignItems: "center",
     backgroundColor: colors.card,
-    padding: 15,
-    borderRadius: 20,
-    marginBottom: 10,
-    borderWidth: 1,
+    padding: 18,
+    borderRadius: 22,
+    marginBottom: 12,
+    borderWidth: 1.5,
     borderColor: colors.border,
+    shadowColor: colors.shadow,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.05,
+    shadowRadius: 8,
+    elevation: 2,
   },
   iconContainer: {
-    width: 40,
-    height: 40,
-    borderRadius: 12,
+    width: 44,
+    height: 44,
+    borderRadius: 14,
     alignItems: "center",
     justifyContent: "center",
-    marginRight: 15,
+    marginRight: 16,
+    borderWidth: 1,
+    borderColor: "transparent",
   },
   itemContent: { flex: 1 },
-  label: { color: colors.text, fontSize: 15, fontWeight: "700" },
-  value: { color: colors.subtext, fontSize: 12, marginTop: 2 },
+  label: { color: colors.text, fontSize: 15, fontWeight: "800" },
+  value: { color: colors.subtext, fontSize: 12, marginTop: 3, fontWeight: "600" },
 
   logoutButton: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    gap: 10,
+    gap: 12,
     padding: 20,
     marginTop: 10,
+    marginBottom: 20,
+    borderRadius: 20,
+    borderWidth: 1.5,
+    borderColor: "#ef444440",
+    backgroundColor: "#ef444408",
   },
-  logoutText: { color: "#ef4444", fontSize: 16, fontWeight: "700" },
+  logoutText: { color: "#ef4444", fontSize: 16, fontWeight: "900", letterSpacing: 0.5 },
+  
   modalOverlay: {
     flex: 1,
-    backgroundColor: "rgba(0,0,0,0.8)",
+    backgroundColor: "rgba(0,0,0,0.85)",
     justifyContent: "flex-end",
   },
   modalContent: {
     backgroundColor: colors.card,
-    borderTopLeftRadius: 32,
-    borderTopRightRadius: 32,
+    borderTopLeftRadius: 40,
+    borderTopRightRadius: 40,
     minHeight: "50%",
     padding: 24,
-    borderTopWidth: 1,
-    borderColor: colors.border,
+    borderTopWidth: 1.5,
+    borderColor: colors.primaryGlow,
   },
   modalHeader: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    marginBottom: 25,
+    marginBottom: 24,
   },
-  modalTitle: { color: colors.text, fontSize: 22, fontWeight: "900" },
+  modalTitle: { color: colors.text, fontSize: 24, fontWeight: "900", letterSpacing: -0.8 },
   modalBody: { flex: 1 },
   inputGroup: { marginBottom: 20 },
   inputLabel: {
     color: colors.subtext,
     fontSize: 12,
-    fontWeight: "800",
+    fontWeight: "900",
     marginBottom: 8,
     marginLeft: 4,
+    letterSpacing: 0.5,
   },
   input: {
-    backgroundColor: colors.background,
-    borderRadius: 16,
-    height: 55,
-    paddingHorizontal: 15,
+    backgroundColor: colors.cardElevated,
+    borderRadius: 18,
+    height: 58,
+    paddingHorizontal: 18,
     color: colors.text,
     fontSize: 16,
-    borderWidth: 1,
+    fontWeight: "700",
+    borderWidth: 1.5,
     borderColor: colors.border,
   },
   submitButton: {
     backgroundColor: colors.primary,
-    height: 60,
-    borderRadius: 20,
+    height: 64,
+    borderRadius: 22,
     alignItems: "center",
     justifyContent: "center",
-    marginTop: 20,
+    marginTop: 24,
+    shadowColor: colors.primary,
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.4,
+    shadowRadius: 12,
+    elevation: 8,
   },
-  submitButtonText: { color: colors.background, fontSize: 18, fontWeight: "900" },
+  submitButtonText: { color: colors.onPrimary, fontSize: 18, fontWeight: "900", letterSpacing: 0.5 },
   slotCard: {
-    backgroundColor: colors.background,
-    borderRadius: 24,
+    backgroundColor: colors.cardElevated,
+    borderRadius: 26,
     padding: 20,
     marginBottom: 20,
-    borderWidth: 1,
+    borderWidth: 1.5,
     borderColor: colors.border,
   },
-  slotTitle: { color: colors.primary, fontSize: 10, fontWeight: "900", marginBottom: 15, letterSpacing: 1 },
-  slotSection: { marginBottom: 15 },
-  slotLabel: { color: colors.subtext, fontSize: 13, fontWeight: "700", marginBottom: 10 },
+  slotTitle: { color: colors.primary, fontSize: 11, fontWeight: "900", marginBottom: 16, letterSpacing: 1.5 },
+  slotSection: { marginBottom: 16 },
+  slotLabel: { color: colors.subtext, fontSize: 13, fontWeight: "800", marginBottom: 10 },
   choiceRow: { flexDirection: "row" },
   choiceBtn: {
-    paddingHorizontal: 15,
-    paddingVertical: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
     backgroundColor: colors.card,
-    borderRadius: 12,
-    marginRight: 8,
-    borderWidth: 1,
+    borderRadius: 14,
+    marginRight: 10,
+    borderWidth: 1.5,
     borderColor: colors.border,
   },
   choiceBtnActive: {
-    backgroundColor: colors.primary + "20",
+    backgroundColor: colors.primaryDim,
     borderColor: colors.primary,
   },
-  choiceText: { color: colors.subtext, fontSize: 13, fontWeight: "700" },
+  choiceText: { color: colors.subtext, fontSize: 13, fontWeight: "800" },
   choiceTextActive: { color: colors.primary },
   iconChoiceBtn: {
-    width: 45,
-    height: 45,
+    width: 48,
+    height: 48,
     backgroundColor: colors.card,
-    borderRadius: 12,
+    borderRadius: 14,
     justifyContent: "center",
     alignItems: "center",
-    marginRight: 8,
-    borderWidth: 1,
+    marginRight: 10,
+    borderWidth: 1.5,
     borderColor: colors.border,
   },
   iconChoiceBtnActive: {
-    backgroundColor: colors.primary + "20",
+    backgroundColor: colors.primaryDim,
     borderColor: colors.primary,
   },
 });

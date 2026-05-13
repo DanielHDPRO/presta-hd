@@ -40,25 +40,31 @@ import {
   Sun,
   CalendarDays,
   CalendarRange,
+  Siren,
+  Banknote,
 } from "lucide-react-native";
 import { LoanService, PaymentFrequency } from "../services/LoanService";
-import { db, auth, storage } from "../firebase";
-import {
-  collection,
-  query,
-  where,
-  onSnapshot,
-  doc,
-  setDoc,
+import { 
+  collection, 
+  query, 
+  where, 
+  onSnapshot, 
   getDocs,
-  deleteDoc,
+  doc,
+  getDoc,
+  setDoc,
+  updateDoc
 } from "@react-native-firebase/firestore";
+import { db, auth, storage } from "../firebase";
 import { useAuth } from "../contexts/AuthContext";
 import { useTheme } from "../contexts/ThemeContext";
 import Animated, { FadeInUp, FadeInRight, FadeInDown } from "react-native-reanimated";
 import { useAlert } from "../contexts/AlertContext";
 import { addNotification } from "../services/NotificationService";
 import * as ImagePicker from "expo-image-picker";
+import { PremiumLabel } from "../components/PremiumLabel";
+import { Clock } from "lucide-react-native";
+
 
 const { width } = Dimensions.get("window");
 
@@ -70,7 +76,11 @@ export const LoansScreen = ({ navigation, route }: any) => {
   const [loans, setLoans] = useState<any[]>([]);
   const [clients, setClients] = useState<any[]>([]);
   const [search, setSearch] = useState("");
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isPreviewing, setIsPreviewing] = useState(false);
+  const [previewData, setPreviewData] = useState<any>(null);
+  const [localization, setLocalization] = useState({ code: "+51", currency: "S/.", flag: "🇵🇪" });
   const targetClientId = route?.params?.clientId;
   const targetClientName = route?.params?.clientName;
 
@@ -86,7 +96,6 @@ export const LoansScreen = ({ navigation, route }: any) => {
   const [interest, setInterest] = useState("20");
   const [installments, setInstallments] = useState("24");
   const [paidInstallments, setPaidInstallments] = useState(""); // Advanced Migration
-  const [isSaving, setIsSaving] = useState(false);
   const [showClientPicker, setShowClientPicker] = useState(false);
   const [loanPayments, setLoanPayments] = useState<any[]>([]);
   const [customStartDate, setCustomStartDate] = useState(new Date().toLocaleDateString('en-CA'));
@@ -100,7 +109,19 @@ export const LoansScreen = ({ navigation, route }: any) => {
       const year = selectedDate.getFullYear();
       const month = String(selectedDate.getMonth() + 1).padStart(2, '0');
       const day = String(selectedDate.getDate()).padStart(2, '0');
-      setCustomStartDate(`${year}-${month}-${day}`);
+      const dateStr = `${year}-${month}-${day}`;
+      setCustomStartDate(dateStr);
+      
+      // AUTO-CALCULATE PAID INSTALLMENTS:
+      // Si la fecha elegida es en el pasado, calculamos cuántas cuotas ya deberían estar pagadas
+      const instCount = parseInt(installments) || 24;
+      const freq = frequency || "diario";
+      const paid = LoanService.calculatePaidFromDate(selectedDate, instCount, freq);
+      if (paid > 0) {
+        setPaidInstallments(paid.toString());
+      } else {
+        setPaidInstallments("");
+      }
     }
   };
   const [clientPhone, setClientPhone] = useState("");
@@ -111,6 +132,9 @@ export const LoansScreen = ({ navigation, route }: any) => {
   const [clientPhotoUri, setClientPhotoUri] = useState<string | null>(null);
   const [isCreatingNewClient, setIsCreatingNewClient] = useState(false);
   const [frequency, setFrequency] = useState<PaymentFrequency>("diario");
+  
+  // Unified Name State
+  const [newClientName, setNewClientName] = useState("");
 
   const handleSearchClient = (text: string) => {
     setClientSearchText(text);
@@ -135,7 +159,10 @@ export const LoansScreen = ({ navigation, route }: any) => {
     }
   };
 
+
   const handleCreateLoan = async () => {
+    if (loading || isSaving) return;
+    
     if (!clientSearchText.trim() || !amount)
       return showAlert({ title: "Atención", message: "Debes ingresar un cliente y un monto.", type: "warning" });
     
@@ -143,19 +170,48 @@ export const LoansScreen = ({ navigation, route }: any) => {
       return showAlert({ title: "Monto inválido", message: "Por favor ingresa un monto numérico válido.", type: "warning" });
     
     try {
-      setIsSaving(true);
+      setLoading(true);
       const uid = auth.currentUser?.uid;
       const ownerId = profile?.ownerId || uid;
       let finalClientId = selectedClient?.id;
-      let finalClientName = selectedClient?.name || clientSearchText.trim();
+      let finalClientName = selectedClient?.name || newClientName.trim();
 
-      // 1. Prepare New Client if needed
+      if (!finalClientId && !newClientName.trim()) {
+        return showAlert({ title: "Atención", message: "El nombre completo es obligatorio.", type: "warning" });
+      }
+
+      // Risk Check Logic
+      if (selectedClient) {
+        const activeCount = loans.filter(l => l.clientId === selectedClient.id && l.status === "active").length;
+        if (activeCount > 0) {
+          showAlert({
+            title: "Riesgo de Sobreendeudamiento",
+            message: `El cliente ${selectedClient.name} ya tiene ${activeCount} préstamo(s) activo(s). ¿Estás seguro de que deseas otorgarle otro crédito?`,
+            type: "warning",
+            onConfirm: () => proceedToPreview(uid, ownerId, finalClientId, finalClientName)
+          });
+          setLoading(false);
+          return;
+        }
+      }
+
+      proceedToPreview(uid, ownerId, finalClientId, finalClientName);
+    } catch (error: any) {
+      showAlert({ title: "Error", message: error.message, type: "error" });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const proceedToPreview = async (uid: any, ownerId: any, finalClientId: any, finalClientName: any) => {
+    try {
+      setLoading(true);
+      // 1. Prepare New Client logic
       let uploadedPhotoUrl = "";
       let fullPhone = clientPhone.trim();
       
       if (!finalClientId) {
         finalClientId = Math.random().toString(36).substring(7);
-        // Autocomplete phone code
         if (fullPhone && !fullPhone.startsWith("+")) {
           const onlyDigits = fullPhone.replace(/[^0-9]/g, "");
           fullPhone = (localization.code || "+51") + onlyDigits;
@@ -185,80 +241,119 @@ export const LoansScreen = ({ navigation, route }: any) => {
       const newBalance = Math.max(0, total - (installmentAmount * paidCount));
 
       const startDateLocal = new Date(customStartDate + "T00:00:00");
-      
-      const loanSchedule = LoanService.generateSchedule(
-        startDateLocal,
-        parsedInstallments,
-        frequency,
-        installmentAmount
-      );
-
-      if (paidCount > 0) {
-        for (let i = 0; i < Math.min(paidCount, loanSchedule.length); i++) {
-          loanSchedule[i].status = "paid";
-        }
-      }
-
       const endDate = LoanService.calculateEndDate(startDateLocal, parsedInstallments, frequency);
+      const schedule = LoanService.generateSchedule(startDateLocal, parsedInstallments, frequency, installmentAmount, paidCount);
 
-      const newLoan = {
-        id: loanId,
-        clientId: finalClientId,
-        clientName: finalClientName,
-        ownerId: ownerId,
-        createdBy: uid,
+      const preview = {
+        finalClientId,
+        finalClientName,
         amount: parsedAmount,
         interest: parsedInterest,
-        totalAmount: total,
-        balance: newBalance,
         installments: parsedInstallments,
-        installmentAmount: installmentAmount,
-        schedule: loanSchedule,
-        frequency: frequency,
-        status: newBalance <= 0 ? "paid" : "active",
-        startDate: startDateLocal.toISOString(),
-        endDate: endDate,
-        createdAt: new Date().toISOString(),
+        paidCount,
+        total,
+        installmentAmount,
+        newBalance,
+        startDateLocal,
+        frequency,
+        endDate,
+        schedule,
+        ownerId,
+        uid,
+        loanId,
+        uploadedPhotoUrl,
+        fullPhone
       };
 
-      // 3. Execute Writes in Parallel
+      
+      setPreviewData(preview);
+      // Skip preview modal and finalize immediately
+      await finalizeDirectly(preview);
+
+    } catch (error: any) {
+      showAlert({ title: "Error", message: error.message, type: "error" });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const sanitizeData = (obj: any): any => {
+    if (Array.isArray(obj)) return obj.map(sanitizeData);
+    if (obj !== null && typeof obj === 'object' && !(obj instanceof Date)) {
+      return Object.fromEntries(
+        Object.entries(obj).map(([k, v]) => [k, sanitizeData(v)])
+      );
+    }
+    if (typeof obj === 'number' && isNaN(obj)) return 0;
+    if (obj === undefined) return "";
+    return obj;
+  };
+
+  const finalizeDirectly = async (data: any) => {
+    setIsSaving(true);
+    try {
+      const { 
+        loanId, finalClientId, finalClientName, ownerId, uid, 
+        amount, interest, total, newBalance, installments, 
+        installmentAmount, frequency, startDateLocal, endDate,
+        uploadedPhotoUrl, fullPhone
+      } = data;
+
+      const newLoan = sanitizeData({
+        id: loanId || Math.random().toString(36).substring(7),
+        clientId: finalClientId || "",
+        clientName: finalClientName || "Cliente Sin Nombre",
+        ownerId: ownerId || uid || "",
+        createdBy: uid || "",
+        amount: Number(amount) || 0,
+        interest: Number(interest) || 0,
+        totalAmount: Number(total) || 0,
+        balance: Number(newBalance) || 0,
+        installments: Number(installments) || 0,
+        installmentAmount: Number(installmentAmount) || 0,
+        frequency: frequency || "diario",
+        status: (Number(newBalance) <= 0) ? "paid" : "active",
+        startDate: startDateLocal ? startDateLocal.toISOString() : new Date().toISOString(),
+        endDate: endDate || new Date().toISOString(),
+        schedule: data.schedule || [],
+        createdAt: new Date().toISOString(),
+      });
+
+
       const writes = [];
       if (!selectedClient) {
-        writes.push(setDoc(doc(db, "clients", finalClientId), {
-          id: finalClientId,
-          name: finalClientName,
-          dni: clientDni.trim(),
-          phone: fullPhone,
-          address: clientAddress,
-          photoURL: uploadedPhotoUrl,
-          ownerId: ownerId,
-          createdBy: uid,
+        writes.push(db.collection("clients").doc(newLoan.clientId).set(sanitizeData({
+          id: newLoan.clientId,
+          name: newLoan.clientName,
+          dni: (clientDni || "").trim(),
+          phone: fullPhone || "",
+          address: clientAddress || "",
+          photoURL: uploadedPhotoUrl || "",
+          ownerId: newLoan.ownerId,
+          createdBy: newLoan.createdBy,
           status: "active",
           createdAt: new Date().toISOString(),
           balance: 0,
           routeId: "general",
-        }));
-        
-        addNotification(uid || "", "Nuevo Cliente", `Cliente ${finalClientName} creado.`, "new_client").catch(() => {});
+        })));
+        addNotification(newLoan.createdBy || "", "Nuevo Cliente", `Cliente ${newLoan.clientName} creado.`, "new_client").catch(() => {});
       }
 
-      writes.push(setDoc(doc(db, "loans", loanId), newLoan));
+      writes.push(db.collection("loans").doc(newLoan.id).set(newLoan));
       await Promise.all(writes);
 
-      // 4. UI Feedback
       setIsAddModalOpen(false);
-      addNotification(uid || "", "Nuevo Préstamo", `Préstamo de S/ ${amount} para ${finalClientName}`, "new_client").catch(() => {});
+      addNotification(newLoan.createdBy || "", "Nuevo Préstamo", `Préstamo de S/ ${newLoan.amount} para ${newLoan.clientName}`, "new_client").catch(() => {});
       
       navigation.navigate("Receipt", {
         loan: {
           ...newLoan,
           remainingBalance: newBalance,
-          paidInstallments: paidCount,
-          totalInstallments: parsedInstallments,
+          paidInstallments: data.paidCount,
+          totalInstallments: installments,
         },
         type: "disbursement"
       });
-
       resetForm();
     } catch (error: any) {
       showAlert({ title: "Error", message: error.message, type: "error" });
@@ -267,7 +362,80 @@ export const LoansScreen = ({ navigation, route }: any) => {
     }
   };
 
+  const handleFinalizeLoan = async () => {
+    if (!previewData) return;
+    setIsSaving(true);
+    try {
+      const { 
+        loanId, finalClientId, finalClientName, ownerId, uid, 
+        amount, interest, total, newBalance, installments, 
+        installmentAmount, frequency, startDateLocal, endDate,
+        uploadedPhotoUrl, fullPhone
+      } = previewData;
 
+      const newLoan = sanitizeData({
+        id: loanId || Math.random().toString(36).substring(7),
+        clientId: finalClientId || "",
+        clientName: finalClientName || "Cliente Sin Nombre",
+        ownerId: ownerId || uid || "",
+        createdBy: uid || "",
+        amount: Number(amount) || 0,
+        interest: Number(interest) || 0,
+        totalAmount: Number(total) || 0,
+        balance: Number(newBalance) || 0,
+        installments: Number(installments) || 0,
+        installmentAmount: Number(installmentAmount) || 0,
+        frequency: frequency || "diario",
+        status: (Number(newBalance) <= 0) ? "paid" : "active",
+        startDate: startDateLocal ? startDateLocal.toISOString() : new Date().toISOString(),
+        endDate: endDate || new Date().toISOString(),
+        schedule: previewData.schedule || [],
+        createdAt: new Date().toISOString(),
+      });
+
+
+      const writes = [];
+      if (!selectedClient) {
+        writes.push(db.collection("clients").doc(newLoan.clientId).set(sanitizeData({
+          id: newLoan.clientId,
+          name: newLoan.clientName,
+          dni: (clientDni || "").trim(),
+          phone: fullPhone || "",
+          address: clientAddress || "",
+          photoURL: uploadedPhotoUrl || "",
+          ownerId: newLoan.ownerId,
+          createdBy: newLoan.createdBy,
+          status: "active",
+          createdAt: new Date().toISOString(),
+          balance: 0,
+          routeId: "general",
+        })));
+        addNotification(newLoan.createdBy || "", "Nuevo Cliente", `Cliente ${newLoan.clientName} creado.`, "new_client").catch(() => {});
+      }
+
+      writes.push(db.collection("loans").doc(newLoan.id).set(newLoan));
+      await Promise.all(writes);
+
+      setIsPreviewing(false);
+      setIsAddModalOpen(false);
+      addNotification(newLoan.createdBy || "", "Nuevo Préstamo", `Préstamo de S/ ${newLoan.amount} para ${newLoan.clientName}`, "new_client").catch(() => {});
+      
+      navigation.navigate("Receipt", {
+        loan: {
+          ...newLoan,
+          remainingBalance: newLoan.balance,
+          paidInstallments: previewData.paidCount,
+          totalInstallments: newLoan.installments,
+        },
+        type: "disbursement"
+      });
+      resetForm();
+    } catch (error: any) {
+      showAlert({ title: "Error", message: error.message, type: "error" });
+    } finally {
+      setIsSaving(false);
+    }
+  };
 
   const resetForm = () => {
     setSelectedClient(null);
@@ -283,6 +451,7 @@ export const LoansScreen = ({ navigation, route }: any) => {
     setClientCoords(null);
     setClientPhotoUri(null);
     setIsCreatingNewClient(false);
+    setNewClientName("");
   };
 
   useEffect(() => {
@@ -332,14 +501,12 @@ export const LoansScreen = ({ navigation, route }: any) => {
     };
   }, [profile?.ownerId]);
 
-  const [localization, setLocalization] = useState<{currency: string, code: string, flag?: string}>({ currency: "S/.", code: "+51" });
-
   useEffect(() => {
     const loadLocalization = async () => {
       const saved = await AsyncStorage.getItem("userCountry");
       if (saved) {
         const parsed = JSON.parse(saved);
-        setLocalization({ currency: parsed.currency, code: parsed.code });
+        setLocalization({ currency: parsed.currency, code: parsed.code, flag: parsed.flag });
       }
     };
     loadLocalization();
@@ -351,13 +518,18 @@ export const LoansScreen = ({ navigation, route }: any) => {
 
   const loansWithClients = loans
     .map((loan) => {
-      const client = clients.find((c) => c.id === loan.clientId);
+      const loanClientId = String(loan.clientId || "").trim();
+      const client = clients.find((c) => String(c.id).trim() === loanClientId);
       return {
         ...loan,
         clientName: loan.clientName || client?.name || "Cargando...",
+        photoURL: client?.photoURL,
       };
     })
     .filter((l: any) => {
+      // Hide paid loans globally as per user request
+      if (l.status === "paid") return false;
+
       // If came from a specific client, filter by clientId
       if (targetClientId) return l.clientId === targetClientId;
       // Otherwise apply search filter
@@ -379,117 +551,71 @@ export const LoansScreen = ({ navigation, route }: any) => {
     setLoanPayments(payments);
   };
 
-  const handleDeleteLoan = (loan: any) => {
-    showAlert({
-      title: "Eliminar Préstamo",
-      message: "¿Estás seguro de que deseas eliminar este préstamo? Se borrarán también todos los pagos asociados.",
-      type: "warning",
-      onConfirm: async () => {
-        try {
-          // 1. Delete associated Payments
-          const uid = auth.currentUser?.uid;
-          const targetUid = profile?.ownerId || uid;
-          const qPayments = query(
-            collection(db, "payments"), 
-            where("loanId", "==", loan.id),
-            where("ownerId", "==", targetUid)
-          );
-          const paymentSnap = await getDocs(qPayments);
-          const paymentDeletes = paymentSnap.docs.map(d => deleteDoc(doc(db, "payments", d.id)));
-          await Promise.all(paymentDeletes);
-          
-          // 2. Delete the Loan
-          await deleteDoc(doc(db, "loans", loan.id));
-          
-          await addNotification(
-            auth.currentUser?.uid || "",
-            "Préstamo Eliminado",
-            `Se eliminó el préstamo de ${loan.clientName}.`,
-            "overdue"
-          );
-          
-          setIsDetailsModalOpen(false);
-          showAlert({ title: "¡Listo!", message: "Préstamo eliminado correctamente.", type: "success" });
-        } catch (error: any) {
-          showAlert({ title: "Error", message: "No se pudo eliminar: " + error.message, type: "error" });
-        }
-      },
-    });
-  };
 
   const renderLoanItem = ({ item }: { item: any }) => {
-    const progress =
-      ((item.totalAmount - item.balance) / item.totalAmount) * 100;
+    const progress = ((item.totalAmount - item.balance) / item.totalAmount) * 100;
+    const isOverdue = item.isOverdue || false;
 
     return (
-      <TouchableOpacity
-        style={styles.loanCard}
-        onPress={() => handleOpenLoanDetails(item)}
-      >
-        <View style={styles.cardHeader}>
-          <View>
-            <Text style={styles.clientName}>{item.clientName}</Text>
-            <View style={styles.dateRow}>
-              <Calendar size={12} color={colors.subtext} />
-              <Text style={styles.dateText}>
-                Fin: {item.endDate.split("T")[0]}
-              </Text>
+      <TouchableOpacity style={styles.loanCard} onPress={() => handleOpenLoanDetails(item)}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 15 }}>
+          <View style={[styles.clientAvatar, { overflow: 'hidden' }]}>
+            {item.photoURL ? (
+              <Image source={{ uri: item.photoURL }} style={{ width: '100%', height: '100%' }} />
+            ) : (
+              <Text style={styles.avatarText}>{item.clientName?.charAt(0)}</Text>
+            )}
+            {isOverdue && (
+              <View style={styles.overdueIconBadge}>
+                <Siren size={10} color="white" />
+              </View>
+            )}
+          </View>
+          
+          <View style={{ flex: 1, marginRight: 10 }}>
+            <Text style={styles.clientName} numberOfLines={1}>{item.clientName}</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <PremiumLabel 
+                text={item.frequency?.toUpperCase() || "DIARIO"}
+                icon={Clock}
+              />
+              {isOverdue && (
+                <PremiumLabel 
+                  text="ATRASADO"
+                  icon={Siren}
+                  color={colors.danger}
+                />
+              )}
             </View>
           </View>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-            <TouchableOpacity
-              style={[styles.statusBadge, { backgroundColor: colors.primary + "15", borderColor: colors.primary + "40", borderWidth: 1 }]}
-              onPress={() => {
-                const pInstallments = item.schedule ? item.schedule.filter((s: any) => s.status === "paid").length : 0;
-                navigation.navigate("Receipt", { 
-                  loan: { ...item, paidInstallments: pInstallments }, 
-                  type: "disbursement" 
-                });
-              }}
-            >
-              <FileText size={16} color={colors.primary} />
-            </TouchableOpacity>
-            
-            <View
-              style={[
-                styles.statusBadge,
-                item.status === "active"
-                  ? styles.statusActive
-                  : styles.statusPaid,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.statusText,
-                  item.status === "active"
-                    ? styles.statusTextActive
-                    : styles.statusTextPaid,
-                ]}
-              >
-                {item.status === "active" ? "ACTIVO" : "PAGADO"}
-              </Text>
-            </View>
+
+          <View style={[styles.statusBadge, (item.status === "paid" || Number(item.balance) <= 0) ? styles.statusPaid : styles.statusActive]}>
+            <Text style={[styles.statusText, (item.status === "paid" || Number(item.balance) <= 0) ? styles.statusTextPaid : styles.statusTextActive]}>
+              {(item.status === "paid" || Number(item.balance) <= 0) ? "PAGADO" : "ACTIVO"}
+            </Text>
           </View>
         </View>
 
         <View style={styles.statsContainer}>
-          <View style={styles.statBox}>
-            <Text style={styles.statLabel}>Total</Text>
-            <Text style={styles.statValue}>
-              {formatCurrency(item.totalAmount)}
-            </Text>
+          <View style={styles.solidStatBox}>
+            <Text style={styles.solidStatLabel}>PRESTADO</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+              <Banknote size={12} color={colors.subtext} />
+              <Text style={styles.solidStatValue}>{formatCurrency(item.amount)}</Text>
+            </View>
           </View>
-          <View style={[styles.statBox, styles.statBoxHighlighted]}>
-            <Text style={[styles.statLabel, { color: "#00c288" }]}>Saldo</Text>
-            <Text style={[styles.statValue, { color: "#00c288" }]}>
-              {formatCurrency(item.balance)}
-            </Text>
+          <View style={[styles.solidStatBox, { backgroundColor: "#00c288" + "10", borderColor: "#00c288" + "30" }]}>
+            <Text style={[styles.solidStatLabel, { color: "#00c288" }]}>SALDO ACTUAL</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+              <Banknote size={14} color="#00c288" />
+              <Text style={[styles.solidStatValue, { color: "#00c288" }]}>{formatCurrency(item.balance)}</Text>
+            </View>
           </View>
         </View>
 
         <View style={styles.progressSection}>
           <View style={styles.progressLabelRow}>
-            <Text style={styles.progressLabel}>Progreso</Text>
+            <Text style={styles.progressLabel}>Progreso de Pago</Text>
             <Text style={styles.progressPercent}>{Math.round(progress)}%</Text>
           </View>
           <View style={styles.progressBarBg}>
@@ -510,12 +636,6 @@ export const LoansScreen = ({ navigation, route }: any) => {
           {targetClientName ? `Préstamos: ${targetClientName}` : "Préstamos"}
         </Text>
         <View style={styles.headerIcons}>
-          <TouchableOpacity
-            style={styles.addButton}
-            onPress={() => setIsAddModalOpen(true)}
-          >
-            <FilePlus size={24} color={colors.onPrimary} />
-          </TouchableOpacity>
         </View>
       </View>
 
@@ -562,16 +682,18 @@ export const LoansScreen = ({ navigation, route }: any) => {
                 keyboardShouldPersistTaps="handled"
               >
                 <View style={[styles.inputGroup, { zIndex: 100, marginBottom: 15 }]}>
-                  <Text style={styles.inputLabel}>Cliente (Escribe o Selecciona)</Text>
+                  <Text style={styles.inputLabel}>Nombre del Cliente (O Buscar)</Text>
                   <TextInput
                     style={styles.input}
-                    placeholder="Nombre del cliente"
+                    placeholder="Escribe para buscar o crear..."
                     placeholderTextColor={colors.placeholder}
                     value={clientSearchText}
                     onChangeText={(text) => {
                       setClientSearchText(text);
                       setShowClientPicker(true);
                       setSelectedClient(null);
+                      // Auto-fill name for convenience if creating new
+                      if (!selectedClient) setNewClientName(text);
                     }}
                     onFocus={() => setShowClientPicker(true)}
                   />
@@ -605,6 +727,20 @@ export const LoansScreen = ({ navigation, route }: any) => {
                   {!selectedClient && (
                     <Animated.View entering={FadeInDown} style={{ marginBottom: 15 }}>
                       <Text style={styles.formSectionTitle}>DETALLES NUEVO CLIENTE</Text>
+                      
+                      <View style={styles.formRow}>
+                        <View style={[styles.inputGroup, { flex: 1 }]}>
+                          <Text style={styles.inputLabel}>Nombre Completo</Text>
+                          <TextInput
+                            style={styles.compactInput}
+                            placeholder="Ej: Juan Pérez"
+                            placeholderTextColor={colors.placeholder}
+                            value={newClientName}
+                            onChangeText={setNewClientName}
+                          />
+                        </View>
+                      </View>
+
                       <View style={[styles.formRow, { alignItems: "center", marginBottom: 5 }]}>
                         {/* Photo Upload Box */}
                         <TouchableOpacity 
@@ -835,7 +971,7 @@ export const LoansScreen = ({ navigation, route }: any) => {
                   <TouchableOpacity
                     style={styles.compactSubmitBtn}
                     onPress={handleCreateLoan}
-                    disabled={isSaving}
+                    disabled={isSaving || loading}
                   >
                     {isSaving ? (
                       <ActivityIndicator color={colors.onPrimary} />
@@ -904,6 +1040,27 @@ export const LoansScreen = ({ navigation, route }: any) => {
                   </View>
                 </View>
 
+                {/* Loan Timeline Visualization */}
+                <View style={styles.timelineBox}>
+                  <View style={styles.timelineInfo}>
+                    <Text style={styles.timelineTitle}>Progreso del Préstamo</Text>
+                    <Text style={styles.timelinePercent}>
+                      {Math.round(((selectedLoan.totalAmount - selectedLoan.balance) / selectedLoan.totalAmount) * 100)}%
+                    </Text>
+                  </View>
+                  <View style={styles.timelineTrack}>
+                    <View style={[styles.timelineFill, { width: `${((selectedLoan.totalAmount - selectedLoan.balance) / selectedLoan.totalAmount) * 100}%` }]} />
+                    <View style={styles.timelineDots}>
+                      <View style={[styles.timelineDot, { backgroundColor: colors.primary }]} />
+                      <View style={[styles.timelineDot, { backgroundColor: selectedLoan.balance <= 0 ? colors.primary : colors.border }]} />
+                    </View>
+                  </View>
+                  <View style={styles.timelineLabels}>
+                    <Text style={styles.timelineLabel}>Inicio</Text>
+                    <Text style={styles.timelineLabel}>Final</Text>
+                  </View>
+                </View>
+
                 <TouchableOpacity
                   style={styles.calendarFullBtn}
                   onPress={() => {
@@ -932,14 +1089,6 @@ export const LoansScreen = ({ navigation, route }: any) => {
                 >
                   <History size={20} color={colors.text} />
                   <Text style={[styles.calendarFullBtnText, { color: colors.text }]}>Ver Recibo de Desembolso</Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={[styles.calendarFullBtn, { backgroundColor: colors.danger + "20", borderColor: colors.danger + "40", borderWidth: 1, marginTop: 10 }]}
-                  onPress={() => handleDeleteLoan(selectedLoan)}
-                >
-                  <Trash2 size={20} color={colors.danger} />
-                  <Text style={[styles.calendarFullBtnText, { color: colors.danger }]}>Eliminar Préstamo</Text>
                 </TouchableOpacity>
 
                 <View style={styles.scheduleSection}>
@@ -972,6 +1121,62 @@ export const LoansScreen = ({ navigation, route }: any) => {
           </View>
         </View>
       </Modal>
+      {/* Verification & Correction Modal */}
+      <Modal visible={isPreviewing} animationType="fade" transparent>
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalContent, { height: 'auto', paddingBottom: 40 }]}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Verificar Préstamo</Text>
+              <TouchableOpacity onPress={() => setIsPreviewing(false)}>
+                <X size={24} color={colors.text} />
+              </TouchableOpacity>
+            </View>
+
+            {previewData && (
+              <ScrollView style={styles.modalBody}>
+                <Text style={styles.previewLabel}>Monto Prestado</Text>
+                <TextInput
+                  style={styles.previewInput}
+                  value={amount}
+                  onChangeText={setAmount}
+                  keyboardType="numeric"
+                />
+
+                <Text style={styles.previewLabel}>Interés (%)</Text>
+                <TextInput
+                  style={styles.previewInput}
+                  value={interest}
+                  onChangeText={setInterest}
+                  keyboardType="numeric"
+                />
+
+                <Text style={styles.previewLabel}>Cuotas</Text>
+                <TextInput
+                  style={styles.previewInput}
+                  value={installments}
+                  onChangeText={setInstallments}
+                  keyboardType="numeric"
+                />
+
+                <Text style={styles.previewLabel}>Fecha de Inicio (AAAA-MM-DD)</Text>
+                <TextInput
+                  style={styles.previewInput}
+                  value={customStartDate}
+                  onChangeText={setCustomStartDate}
+                />
+
+                <TouchableOpacity 
+                  style={[styles.payBtn, { marginTop: 20, backgroundColor: "#4ade80" }]} 
+                  onPress={handleFinalizeLoan}
+                  disabled={isSaving}
+                >
+                  {isSaving ? <ActivityIndicator color="white" /> : <Text style={styles.payBtnText}>Generar Recibo de Desembolso</Text>}
+                </TouchableOpacity>
+              </ScrollView>
+            )}
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 };
@@ -994,6 +1199,36 @@ const getStyles = (colors: any) => StyleSheet.create({
     letterSpacing: -1,
   },
   headerIcons: { flexDirection: "row", gap: 15 },
+  solidStatBox: {
+    flex: 1,
+    padding: 12,
+    borderRadius: 16,
+    backgroundColor: colors.card,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  solidStatLabel: {
+    fontSize: 9,
+    fontWeight: "900",
+    color: colors.subtext,
+    letterSpacing: 1,
+    marginBottom: 6,
+  },
+  solidStatValue: {
+    fontSize: 15,
+    fontWeight: "900",
+    color: colors.text,
+  },
+  statusBadge: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  statusText: {
+    fontSize: 10,
+    fontWeight: "900",
+  },
   addButton: {
     backgroundColor: colors.primary,
     width: 44,
@@ -1064,20 +1299,20 @@ const getStyles = (colors: any) => StyleSheet.create({
   inputGroup: { marginBottom: 20, flex: 1 },
   inputLabel: {
     color: colors.subtext,
-    fontSize: 11,
+    fontSize: 10,
     fontWeight: "900",
-    marginBottom: 8,
+    marginBottom: 6,
     marginLeft: 4,
     textTransform: "uppercase",
     letterSpacing: 1,
   },
   input: {
     backgroundColor: colors.background,
-    borderRadius: 18,
-    height: 58,
-    paddingHorizontal: 18,
+    borderRadius: 14,
+    height: 50,
+    paddingHorizontal: 15,
     color: colors.text,
-    fontSize: 16,
+    fontSize: 15,
     borderWidth: 1,
     borderColor: colors.border,
   },
@@ -1190,75 +1425,28 @@ const getStyles = (colors: any) => StyleSheet.create({
   searchIcon: { marginRight: 10 },
   searchInput: { flex: 1, color: colors.text, fontSize: 16 },
   listContent: { paddingHorizontal: 20, paddingBottom: 20 },
-  loanCard: {
-    backgroundColor: colors.card,
-    padding: 20,
-    borderRadius: 28,
-    marginBottom: 16,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  cardHeader: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "flex-start",
-    marginBottom: 20,
-  },
-  clientName: {
-    fontSize: 18,
-    fontWeight: "900",
-    color: colors.text,
-    letterSpacing: -0.5,
-  },
-  dateRow: { flexDirection: "row", alignItems: "center", gap: 5, marginTop: 4 },
-  dateText: { color: colors.subtext, fontSize: 12, fontWeight: "600" },
-  statusBadge: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 10 },
-  statusActive: { backgroundColor: colors.primary + "15", borderWidth: 1, borderColor: colors.primary + "40" },
-  statusPaid: { backgroundColor: "#10b98115", borderWidth: 1, borderColor: "#10b98140" },
-  statusText: { fontSize: 10, fontWeight: "900" },
-  statusTextActive: { color: colors.primary },
-  statusTextPaid: { color: "#10b981" },
-
-  statsContainer: { flexDirection: "row", gap: 12, marginBottom: 20 },
-  statBox: {
-    flex: 1,
-    backgroundColor: colors.background,
-    padding: 12,
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  statBoxHighlighted: { backgroundColor: colors.primary + "10", borderColor: colors.primary + "40" },
-  statLabel: {
-    fontSize: 9,
-    color: colors.subtext,
-    fontWeight: "800",
-    textTransform: "uppercase",
-    marginBottom: 2,
-  },
-  statValue: { fontSize: 15, fontWeight: "900", color: colors.text },
-
-  progressSection: {},
-  progressLabelRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    marginBottom: 8,
-  },
+  loanCard: { backgroundColor: colors.card, marginHorizontal: 4, marginBottom: 10, padding: 14, borderRadius: 22, borderWidth: 1.2, borderColor: colors.border },
+  clientAvatar: { width: 52, height: 52, borderRadius: 18, backgroundColor: colors.primary + "15", justifyContent: "center", alignItems: "center", borderWidth: 1.5, borderColor: colors.borderGlow },
+  avatarText: { color: colors.primary, fontSize: 24, fontWeight: "900" },
+  overdueIconBadge: { position: 'absolute', top: -3, right: -3, width: 14, height: 14, borderRadius: 7, backgroundColor: colors.danger, justifyContent: "center", alignItems: "center", borderWidth: 1.5, borderColor: colors.card },
+  clientName: { color: colors.text, fontSize: 20, fontWeight: "900" },
+  statusBadge: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8, borderWidth: 1 },
+  statusActive: { backgroundColor: "#00c28815", borderColor: "#00c28840" },
+  statusPaid: { backgroundColor: colors.primary + "15", borderColor: colors.primary + "40" },
+  statusText: { fontSize: 11, fontWeight: "900" },
+  statusTextActive: { color: "#00c288" },
+  statusTextPaid: { color: colors.primary },
+  statsContainer: { flexDirection: "row", justifyContent: "space-between", marginBottom: 15, gap: 10 },
+  statBox: { flex: 1, backgroundColor: colors.background, padding: 12, borderRadius: 16, borderWidth: 1, borderColor: colors.border },
+  statBoxHighlighted: { borderColor: "#00c28840", backgroundColor: "#00c28808" },
+  statLabel: { fontSize: 9, color: colors.subtext, fontWeight: "800", marginBottom: 4, letterSpacing: 0.5 },
+  statValue: { fontSize: 15, color: colors.text, fontWeight: "900" },
+  progressSection: { marginTop: 5 },
+  progressLabelRow: { flexDirection: "row", justifyContent: "space-between", marginBottom: 6, alignItems: "center" },
   progressLabel: { fontSize: 11, color: colors.subtext, fontWeight: "700" },
   progressPercent: { fontSize: 11, color: colors.primary, fontWeight: "900" },
-  progressBarBg: {
-    height: 8,
-    backgroundColor: colors.background,
-    borderRadius: 4,
-    overflow: "hidden",
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  progressBarFill: {
-    height: "100%",
-    backgroundColor: colors.primary,
-    borderRadius: 4,
-  },
+  progressBarBg: { height: 6, backgroundColor: colors.border + "40", borderRadius: 3, overflow: "hidden" },
+  progressBarFill: { height: "100%", backgroundColor: colors.primary, borderRadius: 3 },
 
   emptyContainer: { alignItems: "center", marginTop: 100 },
   emptyText: {
@@ -1308,11 +1496,11 @@ const getStyles = (colors: any) => StyleSheet.create({
   },
   compactInput: {
     backgroundColor: colors.background,
-    borderRadius: 14,
-    height: 48,
+    borderRadius: 12,
+    height: 44,
     paddingHorizontal: 12,
     color: colors.text,
-    fontSize: 14,
+    fontSize: 13,
     borderWidth: 1,
     borderColor: colors.border,
   },
@@ -1365,5 +1553,70 @@ const getStyles = (colors: any) => StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.border,
     marginTop: 5,
+  },
+  previewLabel: { color: colors.subtext, fontSize: 12, fontWeight: "800", marginTop: 15, marginBottom: 5 },
+  previewInput: { backgroundColor: colors.background, borderRadius: 12, padding: 15, color: colors.text, fontSize: 16, fontWeight: "700", borderWidth: 1, borderColor: colors.border },
+  payBtn: { height: 55, backgroundColor: colors.primary, borderRadius: 15, justifyContent: "center", alignItems: "center" },
+  payBtnText: { color: "white", fontSize: 16, fontWeight: "900" },
+  timelineBox: {
+    backgroundColor: colors.background,
+    padding: 20,
+    borderRadius: 22,
+    marginBottom: 15,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  timelineInfo: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  timelineTitle: {
+    color: colors.text,
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  timelinePercent: {
+    color: colors.primary,
+    fontSize: 16,
+    fontWeight: '900',
+  },
+  timelineTrack: {
+    height: 8,
+    backgroundColor: colors.border + '40',
+    borderRadius: 4,
+    position: 'relative',
+    justifyContent: 'center',
+  },
+  timelineFill: {
+    height: '100%',
+    backgroundColor: colors.primary,
+    borderRadius: 4,
+  },
+  timelineDots: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+  },
+  timelineDot: {
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    borderWidth: 2,
+    borderColor: colors.background,
+  },
+  timelineLabels: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginTop: 8,
+  },
+  timelineLabel: {
+    fontSize: 10,
+    color: colors.subtext,
+    fontWeight: '700',
+    textTransform: 'uppercase',
   },
 });
